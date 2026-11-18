@@ -14,6 +14,12 @@ class Conversation(Base):
     id: Mapped[str] = mapped_column(String(64), primary_key=True, index=True)
     title: Mapped[str] = mapped_column(String(255), default="New conversation")
     status: Mapped[str] = mapped_column(String(32), default="active")
+    preferred_language: Mapped[str] = mapped_column(
+        String(16),
+        default="auto",
+        server_default="auto",
+        nullable=False,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),

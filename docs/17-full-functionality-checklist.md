@@ -1,0 +1,136 @@
+# Full Functionality Checklist
+
+**Status:** Planning checklist
+**Goal:** Deliver a safe, useful AI sales consultant that can be embedded on websites for the owner's agency.
+**Scope boundary:** This plan does not include self-service SaaS for multiple independent agencies. That requires a separate product and tenant-isolation decision.
+
+This checklist records the implementation reported in [`milestone.md`](../milestone.md) and the work needed to reach a controlled public launch. The checked items reflect that report; they should be re-verified before release.
+
+Status key: `[x]` reported complete, `[~]` implemented but validation remains, `[ ]` not complete.
+
+## What is already in place
+
+- [x] FastAPI backend and Next.js frontend foundations.
+- [x] PostgreSQL persistence for conversations and messages, with migrations.
+- [x] Ordered user/assistant messages and duplicate-message protection.
+- [x] Gemini adapter with validated response schema, timeout and bounded retries.
+- [x] Website chat connected end to end to the API and model using synthetic data.
+- [x] Basic chat error handling and a read-only request-processing trace.
+- [x] Backend tests and frontend production-build verification are reported in `milestone.md`.
+- [ ] Production deployment, public-site widget, and production safeguards are not complete.
+
+## Milestone 2 — Build the consultative sales workflow
+
+**Requirements:** FR-002–FR-013, FR-022, NFR-010
+
+- [ ] Confirm and approve the agency profile, service catalogue, service scope and exclusions, and escalation contact.
+- [ ] Define typed workflow state for intent, discovery, profile, recommendation, readiness and escalation.
+- [ ] Extract prospect facts with evidence, confidence, source and confirmation status.
+- [ ] Merge profile updates safely; flag contradictions and honor prospect corrections.
+- [ ] Select the next useful discovery question from known information; avoid repeated questions and interrogations.
+- [ ] Add deterministic service matching with evidence, assumptions, uncertainty and technical-review flags.
+- [ ] Keep profile completeness, lead fit, purchase intent, readiness and recommendation confidence distinct.
+- [ ] Keep commercial rules deterministic: no invented prices, discounts, delivery dates or commitments.
+- [~] Add conversation language preference, automatic language matching and a visitor override. Language preference is stored per conversation and the chat has Auto/Bangla/English controls.
+- [~] Add model instructions for Bangla script, Banglish, English and mixed-language conversations, and disable specific service claims/recommendations until approved agency knowledge is supplied. Real model quality still needs fluent-speaker evaluation.
+- [x] Add focused tests for language preference and prompt policy; all 18 backend tests pass and the frontend production build succeeds. Live language quality still needs fluent-speaker evaluation.
+- [ ] Add profile, recommendation and complete workflow tests.
+
+**Exit criteria**
+
+- Representative conversations produce correctable profiles with evidence.
+- The assistant asks at most one primary discovery question per turn.
+- Recommendations cite known needs and surface missing information rather than forcing a match.
+- Bangla and English replies pass human review for clarity, naturalness and sales-policy compliance.
+
+## Milestone 3 — Approved knowledge and human operations
+
+**Requirements:** FR-014, FR-017–FR-018; Q-004
+
+- [ ] Inventory agency materials and mark each item's owner, audience, freshness, permission and approval status.
+- [ ] Approve customer-facing service descriptions, FAQs, process, portfolio/case studies and policies.
+- [ ] Exclude confidential, outdated or unapproved claims from customer-facing answers.
+- [ ] Add source-aware retrieval or structured lookup for approved knowledge; use vector search only if evaluation shows it is needed.
+- [ ] Build a protected operator view for reviewing conversations, profiles, recommendations and handoff status.
+- [ ] Allow authorized operators to correct facts and record important changes.
+- [ ] Connect a real human-handoff destination and report accurately whether a request was received or accepted.
+- [ ] Record authorized commercial approvals with approver, time, content version and audit event.
+
+**Exit criteria**
+
+- Customer-facing agency claims can be traced to approved sources.
+- Operators can review and correct AI output.
+- A human request reaches the configured destination without a false promise of follow-up.
+
+## Milestone 4 — Production security, privacy and reliability
+
+**Requirements:** FR-016, NFR-001–NFR-008; security production-readiness gate
+
+- [ ] Review the model provider's data terms and approve the privacy basis before sending real prospect data.
+- [ ] Publish an appropriate privacy notice; define consent, retention, export, correction and deletion workflows.
+- [ ] Add secure conversation-session access so possession of a conversation ID alone does not grant unauthorized access.
+- [ ] Add operator authentication, role authorization and audit logging.
+- [ ] Add API rate limits, abuse protection, request/token limits and model-spend controls.
+- [ ] Configure production secrets outside source control and keep provider credentials exclusively on the backend.
+- [ ] Enforce HTTPS and configure production origins, cookies and security headers appropriately.
+- [ ] Add operational metrics, correlation IDs, alerting and safe logs that avoid unnecessary transcript or personal-data exposure.
+- [ ] Set up database backups and verify restore; test migrations and deployment rollback.
+- [ ] Test provider outages, malformed model output, repeated requests and unauthorized access attempts.
+- [ ] Complete a security/privacy review and resolve critical or high-severity findings before public launch.
+
+**Exit criteria**
+
+- Privacy, access, abuse, backup/restore and outage behavior have been tested.
+- No known critical/high security issue remains open.
+- No secret or unnecessary sensitive conversation content is exposed in the browser or logs.
+
+## Milestone 5 — Embeddable website chat
+
+**Requirements:** FR-001, FR-005, NFR-008–NFR-010
+
+- [ ] Package the chat as an installable embed (for example, a small loader that displays an isolated hosted chat).
+- [ ] Provide a copy/paste installation snippet and clear setup/removal instructions.
+- [ ] Support per-site configuration for branding, welcome text, language and approved agency identity.
+- [ ] Restrict configuration and usage to registered site IDs/domains; do not treat CORS as authentication.
+- [ ] Ensure the embed exposes no provider key or privileged credential.
+- [ ] Validate responsive layouts, keyboard use, accessible labels, loading/error states and mobile behavior.
+- [ ] Test on representative plain HTML, WordPress and React sites, including common Content Security Policy constraints.
+- [ ] Verify the production frontend, API and database work together over HTTPS from an external test site.
+
+**Exit criteria**
+
+- A site owner can install, configure and remove the chat without modifying the AI backend.
+- The widget works on the agreed test platforms and fails safely when the API is unavailable.
+- A site cannot use another site's private configuration or access its conversations.
+
+## Milestone 6 — Controlled pilot and launch
+
+**Requirements:** FR-015, NFR-001–NFR-010; release gates in `docs/13-testing-evaluation.md`
+
+- [ ] Deploy separate development/staging and production environments.
+- [ ] Run the evaluation scenarios for pricing, changing requirements, complex requests, human requests, privacy requests and prompt injection.
+- [ ] Add Bangla/Banglish versions of the relevant evaluation scenarios and review them with fluent speakers.
+- [ ] Measure response quality, p50/p95 latency, failure rate and model cost; set acceptable thresholds before launch.
+- [ ] Have an operator review a representative sample of pilot conversations and record corrections.
+- [ ] Pilot on the agency's own website with an explicit human escalation route and a way to disable the widget.
+- [ ] Fix high-impact issues and obtain owner approval before wider deployment.
+
+**Exit criteria**
+
+- All P0 requirements have passing tests or documented manual verification.
+- No fabricated price or commercial commitment appears in the release evaluation set.
+- Provider failure, privacy handling, handoff and deletion flows are verified.
+- The owner approves pilot quality, operating costs and support procedures.
+
+## Later: support multiple independent agencies
+
+Do not treat “embeddable on multiple websites” as equivalent to “multi-agency SaaS.” If independent agencies need their own accounts and data, first approve a separate scope covering tenant isolation, per-agency knowledge and branding, operator authorization, onboarding, billing, support and tenant-specific retention. Do not claim SaaS readiness until isolation and authorization have been implemented and tested.
+
+## Related documentation
+
+- [Development roadmap](14-development-roadmap.md)
+- [Implementation plan](16-implementation-plan.md)
+- [Functional requirements](03-functional-requirements.md)
+- [Security and privacy](12-security-privacy.md)
+- [Testing and evaluation](13-testing-evaluation.md)
+- [Business knowledge inventory](15-business-knowledge-inventory.md)

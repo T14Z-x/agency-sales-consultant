@@ -27,11 +27,13 @@ class MessageResponse(Message):
 class ConversationCreateRequest(BaseModel):
     title: str = Field(default="New conversation", max_length=255)
     initial_message: str | None = Field(default=None, max_length=4000)
+    preferred_language: Literal["auto", "en", "bn"] = "auto"
 
 
 class MessageCreateRequest(BaseModel):
     client_message_id: str = Field(min_length=1, max_length=64)
     content: str = Field(min_length=1, max_length=4000)
+    preferred_language: Literal["auto", "en", "bn"] | None = None
 
 
 class Conversation(BaseModel):
@@ -40,5 +42,6 @@ class Conversation(BaseModel):
     id: str
     title: str
     status: str = "active"
+    preferred_language: Literal["auto", "en", "bn"] = "auto"
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     messages: list[Message] = Field(default_factory=list)

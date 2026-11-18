@@ -94,6 +94,7 @@ def create_conversation(
         id=uuid.uuid4().hex,
         title=payload.title,
         status="active",
+        preferred_language=payload.preferred_language,
         created_at=datetime.now(timezone.utc),
     )
 
@@ -198,6 +199,8 @@ def send_message(
         )
         db.add(user_message)
         db.flush()
+    if payload.preferred_language is not None:
+        conversation.preferred_language = payload.preferred_language
     _record_processing_step(
         trace,
         "idempotency_check",
@@ -222,7 +225,8 @@ def send_message(
     step_started = perf_counter()
     try:
         assistant_reply_text = generate_reply(
-            [(message.role, message.content) for message in history]
+            [(message.role, message.content) for message in history],
+            preferred_language=conversation.preferred_language,
         )
     except ModelConfigurationError as error:
         _record_processing_step(

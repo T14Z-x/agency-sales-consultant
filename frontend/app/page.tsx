@@ -7,6 +7,9 @@ type ChatMessage = {
   content: string;
 };
 
+type LanguagePreference = 'auto' | 'en' | 'bn';
+type InterfaceLanguage = 'en' | 'bn';
+
 type ProcessingStep = {
   id: string;
   label: string;
@@ -25,6 +28,7 @@ type FlowStage = {
 
 type ConversationResponse = {
   id: string;
+  preferred_language: LanguagePreference;
 };
 
 type AssistantMessageResponse = {
@@ -97,7 +101,58 @@ const flowStages: FlowStage[] = [
 
 const apiBaseUrl = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8000';
 
+const chatCopy = {
+  en: {
+    eyebrow: 'Website consultation',
+    heading: 'AI Sales Consultant',
+    localPreview: 'Local preview',
+    languageLabel: 'Reply language',
+    auto: 'Auto',
+    bangla: 'বাংলা',
+    english: 'English',
+    welcome: 'Welcome! Tell me about your business and what kind of website you need.',
+    assistant: 'Assistant',
+    you: 'You',
+    sending: 'Sending...',
+    placeholder: 'Type your message...',
+    send: 'Send',
+    startError: 'Could not start the conversation. Please try again.',
+    sendError: 'Could not send your message. Please try again.',
+    genericError: 'Something went wrong. Please try again.',
+  },
+  bn: {
+    eyebrow: 'ওয়েবসাইট পরামর্শ',
+    heading: 'এআই সেলস কনসালট্যান্ট',
+    localPreview: 'লোকাল প্রিভিউ',
+    languageLabel: 'উত্তরের ভাষা',
+    auto: 'স্বয়ংক্রিয়',
+    bangla: 'বাংলা',
+    english: 'English',
+    welcome: 'স্বাগতম! আপনার ব্যবসা এবং কী ধরনের ওয়েবসাইট প্রয়োজন তা বলুন।',
+    assistant: 'সহকারী',
+    you: 'আপনি',
+    sending: 'পাঠানো হচ্ছে...',
+    placeholder: 'আপনার বার্তা লিখুন...',
+    send: 'পাঠান',
+    startError: 'কথোপকথন শুরু করা যায়নি। আবার চেষ্টা করুন।',
+    sendError: 'বার্তা পাঠানো যায়নি। আবার চেষ্টা করুন।',
+    genericError: 'সমস্যা হয়েছে। আবার চেষ্টা করুন।',
+  },
+} satisfies Record<InterfaceLanguage, Record<string, string>>;
+
+function getInterfaceLanguage(
+  preference: LanguagePreference,
+  text: string,
+): InterfaceLanguage {
+  if (preference === 'bn' || preference === 'en') {
+    return preference;
+  }
+  return /[\u0980-\u09FF]/.test(text) ? 'bn' : 'en';
+}
+
 export default function Home() {
+  const [languagePreference, setLanguagePreference] =
+    useState<LanguagePreference>('auto');
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
@@ -110,6 +165,12 @@ export default function Home() {
   const [error, setError] = useState<string | null>(null);
   const [processingTrace, setProcessingTrace] = useState<ProcessingStep[]>([]);
   const pendingMessageId = useRef<string | null>(null);
+  const latestMessage = messages[messages.length - 1]?.content ?? '';
+  const interfaceLanguage = getInterfaceLanguage(
+    languagePreference,
+    input || latestMessage,
+  );
+  const copy = chatCopy[interfaceLanguage];
 
   function getFlowStatus(stage: FlowStage) {
     if (stage.id === 'browser_submission') {
@@ -152,6 +213,8 @@ export default function Home() {
       return;
     }
 
+    const turnLanguage = getInterfaceLanguage(languagePreference, content);
+    const turnCopy = chatCopy[turnLanguage];
     setSending(true);
     setError(null);
     setProcessingTrace([]);
@@ -161,10 +224,13 @@ export default function Home() {
         const createResponse = await fetch(`${apiBaseUrl}/api/conversations`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ title: 'Website consultation' }),
+          body: JSON.stringify({
+            title: 'Website consultation',
+            preferred_language: languagePreference,
+          }),
         });
         if (!createResponse.ok) {
-          throw new Error('Could not start the conversation. Please try again.');
+          throw new Error(turnCopy.startError);
         }
 
         const conversation: ConversationResponse = await createResponse.json();
@@ -182,6 +248,7 @@ export default function Home() {
           body: JSON.stringify({
             client_message_id: clientMessageId,
             content,
+            preferred_language: languagePreference,
           }),
         },
       );
@@ -190,28 +257,34 @@ export default function Home() {
         if (typeof errorBody.detail === 'object' && errorBody.detail !== null) {
           setProcessingTrace(errorBody.detail.processing_trace ?? []);
           throw new Error(
-            errorBody.detail.message ?? 'Could not send your message. Please try again.',
+            errorBody.detail.message ?? turnCopy.sendError,
           );
         }
         throw new Error(
-          errorBody.detail ?? 'Could not send your message. Please try again.',
+          errorBody.detail ?? turnCopy.sendError,
         );
       }
 
       const assistantMessage: AssistantMessageResponse = await messageResponse.json();
       pendingMessageId.current = null;
       setProcessingTrace(assistantMessage.processing_trace);
-      setMessages((currentMessages) => [
-        ...currentMessages,
-        { role: 'user', content },
-        { role: 'assistant', content: assistantMessage.content },
-      ]);
+      setMessages((currentMessages) => {
+        const withLocalizedWelcome =
+          currentMessages.length === 1 && currentMessages[0].role === 'assistant'
+            ? [{ ...currentMessages[0], content: turnCopy.welcome }]
+            : currentMessages;
+        return [
+          ...withLocalizedWelcome,
+          { role: 'user', content },
+          { role: 'assistant', content: assistantMessage.content },
+        ];
+      });
       setInput('');
     } catch (requestError) {
       setError(
         requestError instanceof Error
           ? requestError.message
-          : 'Something went wrong. Please try again.',
+          : turnCopy.genericError,
       );
     } finally {
       setSending(false);
@@ -226,30 +299,77 @@ export default function Home() {
 
   return (
     <main className="workspace-shell">
-      <section className="chat-panel" aria-label="Website consultation chat">
+      <section
+        className="chat-panel"
+        aria-label={copy.eyebrow}
+        lang={interfaceLanguage}
+      >
         <header className="chat-header">
           <div className="brand-lockup">
             <span aria-hidden="true" className="brand-mark">
               AI
             </span>
             <div>
-            <p className="eyebrow">Website consultation</p>
-            <h1>AI Sales Consultant</h1>
+              <p className="eyebrow">{copy.eyebrow}</p>
+              <h1>{copy.heading}</h1>
             </div>
           </div>
-          <span className="local-badge">Local preview</span>
+          <div className="header-actions">
+            <label className="language-control">
+              <span>{copy.languageLabel}</span>
+              <select
+                aria-label={copy.languageLabel}
+                onChange={(event) => {
+                  const nextLanguage = event.target.value;
+                  if (
+                    nextLanguage === 'auto' ||
+                    nextLanguage === 'en' ||
+                    nextLanguage === 'bn'
+                  ) {
+                    setLanguagePreference(nextLanguage);
+                    setMessages((currentMessages) => {
+                      if (
+                        currentMessages.length === 1 &&
+                        currentMessages[0].role === 'assistant'
+                      ) {
+                        const nextInterfaceLanguage = getInterfaceLanguage(
+                          nextLanguage,
+                          input || latestMessage,
+                        );
+                        return [
+                          {
+                            ...currentMessages[0],
+                            content: chatCopy[nextInterfaceLanguage].welcome,
+                          },
+                        ];
+                      }
+                      return currentMessages;
+                    });
+                  }
+                }}
+                value={languagePreference}
+              >
+                <option value="auto">{copy.auto}</option>
+                <option value="bn">{copy.bangla}</option>
+                <option value="en">{copy.english}</option>
+              </select>
+            </label>
+            <span className="local-badge">{copy.localPreview}</span>
+          </div>
         </header>
 
         <div className="message-list" aria-live="polite">
           {messages.map((message, index) => (
             <div key={`${message.role}-${index}`} className={`message ${message.role}`}>
-              <span className="role">{message.role === 'assistant' ? 'Assistant' : 'You'}</span>
+              <span className="role">
+                {message.role === 'assistant' ? copy.assistant : copy.you}
+              </span>
               <p>{message.content}</p>
             </div>
           ))}
           {sending && (
             <p className="status-message" role="status">
-              Sending...
+              {copy.sending}
             </p>
           )}
           {error && (
@@ -261,17 +381,38 @@ export default function Home() {
 
         <form className="composer" onSubmit={handleSubmit}>
           <input
-            aria-label="Your message"
+            aria-label={copy.placeholder}
             autoComplete="off"
             onChange={(event) => {
+              const nextInput = event.target.value;
               pendingMessageId.current = null;
-              setInput(event.target.value);
+              setInput(nextInput);
+              if (!conversationId) {
+                setMessages((currentMessages) => {
+                  if (
+                    currentMessages.length === 1 &&
+                    currentMessages[0].role === 'assistant'
+                  ) {
+                    const nextInterfaceLanguage = getInterfaceLanguage(
+                      languagePreference,
+                      nextInput,
+                    );
+                    return [
+                      {
+                        ...currentMessages[0],
+                        content: chatCopy[nextInterfaceLanguage].welcome,
+                      },
+                    ];
+                  }
+                  return currentMessages;
+                });
+              }
             }}
-            placeholder="Type your message..."
+            placeholder={copy.placeholder}
             value={input}
           />
           <button disabled={sending || !input.trim()} type="submit">
-            {sending ? 'Sending' : 'Send'}
+            {sending ? copy.sending : copy.send}
           </button>
         </form>
       </section>

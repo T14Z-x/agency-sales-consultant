@@ -44,6 +44,10 @@ def test_google_adapter_requests_stateless_structured_output(monkeypatch):
     assert request["generation_config"]["temperature"] == 0.4
     assert request["response_format"]["mime_type"] == "application/json"
     assert request_options["client"]["api_key"] == "test-key"
+    assert "Banglish" in request["system_instruction"]
+    assert "Do not claim that the agency offers a specific service" in request[
+        "system_instruction"
+    ]
 
 
 def test_google_adapter_repairs_a_repeated_reply(monkeypatch):
@@ -162,3 +166,45 @@ def test_google_adapter_maps_interactions_timeout(monkeypatch):
 
     with pytest.raises(llm_adapter.ModelProviderError, match="request failed"):
         llm_adapter.generate_reply([("user", "Hi")])
+
+
+@pytest.mark.parametrize(
+    ("preferred_language", "instruction"),
+    [
+        ("bn", "using Bengali script"),
+        ("en", "natural English"),
+    ],
+)
+def test_google_adapter_includes_selected_language_instruction(
+    monkeypatch,
+    preferred_language,
+    instruction,
+):
+    captured_request = {}
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.interactions = self
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def create(self, **kwargs):
+            captured_request.update(kwargs)
+            return SimpleNamespace(
+                output_text='{"content":"What is your main goal?"}'
+            )
+
+    monkeypatch.setattr(llm_adapter.settings, "llm_provider", "google")
+    monkeypatch.setattr(llm_adapter.settings, "llm_api_key", "test-key")
+    monkeypatch.setattr(llm_adapter.genai, "Client", FakeClient)
+
+    llm_adapter.generate_reply(
+        [("user", "I need a website.")],
+        preferred_language=preferred_language,
+    )
+
+    assert instruction in captured_request["system_instruction"]

@@ -32,7 +32,8 @@ body {
 }
 
 button,
-input {
+input,
+select {
   font: inherit;
 }
 
@@ -61,6 +62,7 @@ input {
   flex-direction: column;
   background: var(--chat-bg);
   color: var(--chat-text);
+  font-family: "Noto Sans Bengali", "Noto Sans", Arial, Helvetica, sans-serif;
 }
 
 .chat-header {
@@ -119,6 +121,31 @@ input {
   color: #1d4ed8;
   font-size: 0.7rem;
   font-weight: 700;
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.language-control {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--chat-muted);
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.language-control select {
+  max-width: 120px;
+  padding: 7px 9px;
+  border: 1px solid var(--chat-border);
+  border-radius: 9px;
+  background: white;
+  color: var(--chat-text);
+  cursor: pointer;
 }
 
 .message-list {
@@ -591,6 +618,12 @@ input {
   .chat-header {
     align-items: flex-start;
     padding: 16px;
+  }
+
+  .header-actions {
+    align-items: flex-end;
+    flex-direction: column;
+    gap: 7px;
   }
 
   .message-list {

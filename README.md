@@ -125,6 +125,7 @@ These are proposed defaults, not immutable requirements. See the open decisions 
 | `docs/14-development-roadmap.md` | Phases and delivery gates |
 | `docs/15-business-knowledge-inventory.md` | Organise and approve agency materials |
 | `docs/16-implementation-plan.md` | First practical implementation sequence |
+| `docs/17-full-functionality-checklist.md` | Milestones and checklist for a complete embeddable sales consultant |
 | `docs/decisions/architecture-decisions.md` | Decisions, assumptions and unresolved questions |
 | `ai-instructions/*` | AI coding context and engineering rules |
 

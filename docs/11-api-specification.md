@@ -2,6 +2,8 @@
 
 Use `/api/v1` prefix. JSON over HTTPS. All request and response schemas must be validated. This is a proposed contract, not an implemented API declaration.
 
+The local API currently uses `/api` and accepts `preferred_language` on conversation creation and message submission. Supported values are `auto`, `bn` and `en`; the preference is stored on the conversation. `auto` follows the latest prospect message, including Bangla, Banglish and mixed-language text.
+
 ## Public chat endpoints
 
 ### `POST /api/v1/conversations`
@@ -12,6 +14,7 @@ Request:
 {
   "channel": "website",
   "locale": "en",
+  "preferred_language": "auto",
   "consent": {
     "analytics": false,
     "marketing": false
@@ -35,7 +38,8 @@ Request:
 ```json
 {
   "message": "I need a website for my business",
-  "client_message_id": "uuid"
+  "client_message_id": "uuid",
+  "preferred_language": "auto"
 }
 ```
 

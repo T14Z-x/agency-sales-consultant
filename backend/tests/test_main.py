@@ -47,13 +47,18 @@ def test_health_endpoint_returns_service_status(client):
 def test_create_conversation_returns_valid_payload(client):
     response = client.post(
         "/api/conversations",
-        json={"title": "New lead", "initial_message": "I need a modern business website."},
+        json={
+            "title": "New lead",
+            "initial_message": "I need a modern business website.",
+            "preferred_language": "bn",
+        },
     )
 
     assert response.status_code == 200
     body = response.json()
     assert body["title"] == "New lead"
     assert body["status"] == "active"
+    assert body["preferred_language"] == "bn"
     assert body["messages"][0]["role"] == "user"
     assert body["messages"][0]["content"] == "I need a modern business website."
 
@@ -61,7 +66,7 @@ def test_create_conversation_returns_valid_payload(client):
 def test_messages_are_stored_and_returned_in_order(client, monkeypatch):
     monkeypatch.setattr(
         "app.main.generate_reply",
-        lambda messages: "What is the primary outcome you want?",
+        lambda messages, preferred_language: "What is the primary outcome you want?",
     )
     created = client.post(
         "/api/conversations",
@@ -101,7 +106,10 @@ def test_messages_are_stored_and_returned_in_order(client, monkeypatch):
 
 
 def test_duplicate_client_message_id_returns_existing_reply(client, monkeypatch):
-    monkeypatch.setattr("app.main.generate_reply", lambda messages: "How can the site help?")
+    monkeypatch.setattr(
+        "app.main.generate_reply",
+        lambda messages, preferred_language: "How can the site help?",
+    )
     created = client.post("/api/conversations", json={})
     conversation_id = created.json()["id"]
     payload = {"client_message_id": "duplicate-id", "content": "Hello"}
@@ -127,7 +135,7 @@ def test_provider_failure_keeps_user_message_and_allows_same_request_retry(
 ):
     attempts = 0
 
-    def fail_once(messages):
+    def fail_once(messages, preferred_language):
         nonlocal attempts
         attempts += 1
         if attempts == 1:
@@ -169,7 +177,7 @@ def test_provider_failure_keeps_user_message_and_allows_same_request_retry(
 
 
 def test_repeated_model_reply_is_reported_and_not_stored(client, monkeypatch):
-    def repeated_reply(messages):
+    def repeated_reply(messages, preferred_language):
         raise RepeatedReplyError("repeated")
 
     monkeypatch.setattr("app.main.generate_reply", repeated_reply)
@@ -204,6 +212,48 @@ def test_message_over_limit_is_rejected(client):
     response = client.post(
         f"/api/conversations/{conversation_id}/messages",
         json={"client_message_id": "large-message", "content": "x" * 4001},
+    )
+
+    assert response.status_code == 422
+
+
+def test_message_language_preference_is_persisted_and_passed_to_model(
+    client,
+    monkeypatch,
+):
+    calls = []
+
+    def reply(messages, preferred_language):
+        calls.append(preferred_language)
+        return "আপনার ব্যবসার প্রধান লক্ষ্য কী?"
+
+    monkeypatch.setattr("app.main.generate_reply", reply)
+    created = client.post(
+        "/api/conversations",
+        json={"preferred_language": "auto"},
+    )
+    conversation_id = created.json()["id"]
+
+    response = client.post(
+        f"/api/conversations/{conversation_id}/messages",
+        json={
+            "client_message_id": "bangla-message",
+            "content": "আমার একটি ওয়েবসাইট দরকার।",
+            "preferred_language": "bn",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["content"] == "আপনার ব্যবসার প্রধান লক্ষ্য কী?"
+    assert calls == ["bn"]
+    fetched = client.get(f"/api/conversations/{conversation_id}")
+    assert fetched.json()["preferred_language"] == "bn"
+
+
+def test_unsupported_conversation_language_is_rejected(client):
+    response = client.post(
+        "/api/conversations",
+        json={"preferred_language": "fr"},
     )
 
     assert response.status_code == 422

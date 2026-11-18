@@ -50,3 +50,15 @@
 - The configured Google model is now verified end-to-end with synthetic data; latency, quotas, and production reliability still need evaluation.
 - The flow view reports actual stage results after a request completes; it is not an editable n8n/LangGraph builder and does not stream internal progress live.
 - No prices, delivery estimates, or commercial commitments are generated.
+
+## Milestone 2 progress — language and discovery foundation
+
+- Added a stored `preferred_language` conversation field with a migration.
+- Added automatic language matching and explicit Bangla/English selection to the local chat.
+- Added model instructions for Bengali-script Bangla, Romanized Banglish, English and mixed-language messages.
+- Disabled specific agency service claims and recommendations until an approved service catalogue is provided.
+- Added focused API and provider tests; the backend suite reports 18 passed.
+- The frontend production build succeeded. Python syntax checks and `git diff --check` passed.
+- Live Bangla/Banglish response quality has not been evaluated with the model or fluent speakers.
+- The previously running local API was stale and did not expose language fields. Applied migration `003_add_conversation_language.sql`, restarted the API, and verified its health and OpenAPI language fields.
+- Other existing databases still need migration `003_add_conversation_language.sql` before they can use the updated application.

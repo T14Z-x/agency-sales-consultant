@@ -29,6 +29,7 @@ This is a logical starting point. Exact SQL types, indexes and normalization sho
 - `id` UUID
 - `lead_id` nullable FK
 - `channel`
+- `preferred_language` (`auto`, `bn`, `en`)
 - `status`
 - `current_sales_stage`
 - `started_at`, `ended_at`
