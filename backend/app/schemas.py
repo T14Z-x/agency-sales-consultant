@@ -11,6 +11,19 @@ class ProcessingStep(BaseModel):
     duration_ms: float | None = Field(default=None, ge=0)
 
 
+class AttachmentSummary(BaseModel):
+    id: str
+    mime_type: str
+    original_filename: str
+    size_bytes: int
+    url: str
+
+
+class AttachmentUploadResponse(AttachmentSummary):
+    conversation_id: str
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
 class Message(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -18,6 +31,7 @@ class Message(BaseModel):
     role: str
     content: str
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    attachment: AttachmentSummary | None = None
 
 
 class MessageResponse(Message):
@@ -34,6 +48,7 @@ class MessageCreateRequest(BaseModel):
     client_message_id: str = Field(min_length=1, max_length=64)
     content: str = Field(min_length=1, max_length=4000)
     preferred_language: Literal["auto", "en", "bn"] | None = None
+    attachment_id: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 class Conversation(BaseModel):

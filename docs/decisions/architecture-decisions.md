@@ -68,6 +68,14 @@ Use this document to distinguish confirmed decisions from proposed defaults and 
   - Use synthetic test data until Google's terms and the agency's privacy requirements are reviewed.
   - A Google API key is required locally and must remain in an ignored `.env` file.
 
+### ADR-008 — Local image attachment storage and visual-summary memory (prototype)
+- Status: `accepted`
+- Decision: Support 1 uploaded image (PNG, JPEG, or WebP, max 5 MB) per user message with required text, stored on local disk (`uploads/`, git-ignored) behind `backend/app/storage.py` with metadata and a concise `visual_summary` in PostgreSQL (`message_attachments`).
+- Consequences:
+  - Image bytes are sent to Gemini on the turn they are attached; follow-up turns receive only the stored factual `visual_summary` to keep latency and token costs low.
+  - Uploaded images and any text visible inside them are treated as untrusted prospect content (`EVAL-010`).
+  - Moving to object storage (S3/R2/MinIO) for production requires replacing only `backend/app/storage.py` and adding session access control on attachment retrieval.
+
 ## Open business/product questions
 
 ### Q-004 — Business knowledge inventory

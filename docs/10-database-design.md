@@ -46,6 +46,17 @@ This is a logical starting point. Exact SQL types, indexes and normalization sho
 - `token_usage` optional
 - Do not store hidden chain-of-thought.
 
+### `message_attachments`
+- `id` UUID
+- `conversation_id` FK
+- `message_id` nullable unique FK (at most 1 image per message; bound on message submission)
+- `storage_key` (server-generated path under local `uploads/` or future object storage)
+- `original_filename` (sanitized for display)
+- `mime_type` (`image/png`, `image/jpeg`, `image/webp`)
+- `size_bytes`, `sha256`
+- `visual_summary` nullable text (concise factual description used on follow-up turns)
+- `created_at`
+
 ### `customer_profiles`
 - `id` UUID
 - `lead_id` FK

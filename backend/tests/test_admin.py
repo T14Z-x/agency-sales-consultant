@@ -1,0 +1,202 @@
+import uuid
+from datetime import datetime, timezone
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.admin_auth import hash_password
+from app.config import settings
+from app.database import Base, get_db
+from app.main import app
+from app.models import AdminUser
+
+VALID_PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+
+
+@pytest.fixture
+def admin_env(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "upload_dir", str(tmp_path / "uploads"))
+    test_engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=test_engine)
+    test_session = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
+
+    with test_session() as db:
+        db.add_all(
+            [
+                AdminUser(
+                    id=uuid.uuid4().hex,
+                    email="admin@agency.local",
+                    password_hash=hash_password("SuperSecureAdmin123!"),
+                    full_name="Agency Admin",
+                    role="admin",
+                    is_active=True,
+                    created_at=datetime.now(timezone.utc),
+                ),
+                AdminUser(
+                    id=uuid.uuid4().hex,
+                    email="sales@agency.local",
+                    password_hash=hash_password("SuperSecureSales123!"),
+                    full_name="Sales Operator",
+                    role="operator",
+                    is_active=True,
+                    created_at=datetime.now(timezone.utc),
+                ),
+            ]
+        )
+        db.commit()
+
+    def override_get_db():
+        db = test_session()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+    with TestClient(app) as client:
+        yield client, tmp_path / "uploads"
+    app.dependency_overrides.clear()
+    Base.metadata.drop_all(bind=test_engine)
+    test_engine.dispose()
+
+
+def _login(client: TestClient, email: str, password: str):
+    return client.post(
+        "/api/admin/auth/login",
+        json={"email": email, "password": password},
+    )
+
+
+def test_admin_endpoints_reject_unauthenticated_requests(admin_env):
+    client, _ = admin_env
+
+    assert client.get("/api/admin/auth/me").status_code == 401
+    assert client.get("/api/admin/overview").status_code == 401
+    assert client.get("/api/admin/conversations").status_code == 401
+    assert client.get("/api/admin/audit-logs").status_code == 401
+
+
+def test_login_logout_and_session_revocation(admin_env):
+    client, _ = admin_env
+
+    bad = _login(client, "admin@agency.local", "wrong-password")
+    assert bad.status_code == 401
+
+    ok = _login(client, "admin@agency.local", "SuperSecureAdmin123!")
+    assert ok.status_code == 200
+    assert ok.json()["role"] == "admin"
+    assert "admin_session=" in ok.headers.get("set-cookie", "")
+
+    me = client.get("/api/admin/auth/me")
+    assert me.status_code == 200
+    assert me.json()["email"] == "admin@agency.local"
+
+    logout = client.post("/api/admin/auth/logout")
+    assert logout.status_code == 200
+
+    after_logout = client.get("/api/admin/auth/me")
+    assert after_logout.status_code == 401
+
+
+def test_operator_can_inspect_conversations_and_visual_summary_but_cannot_delete_or_view_audit(
+    admin_env,
+    monkeypatch,
+):
+    client, _ = admin_env
+    monkeypatch.setattr(
+        "app.main.generate_reply_with_image",
+        lambda messages, image, preferred_language: (
+            "Nice bakery layout! What is your goal?",
+            "Minimal light-mode bakery landing page with pastry hero photo.",
+        ),
+    )
+
+    conv_id = client.post(
+        "/api/conversations",
+        json={"title": "Bakery lead", "preferred_language": "en"},
+    ).json()["id"]
+    att_id = client.post(
+        f"/api/conversations/{conv_id}/attachments",
+        files={"file": ("bakery.png", VALID_PNG_BYTES, "image/png")},
+    ).json()["id"]
+    client.post(
+        f"/api/conversations/{conv_id}/messages",
+        json={
+            "client_message_id": "op-msg-1",
+            "content": "Here is the design I like.",
+            "attachment_id": att_id,
+        },
+    )
+
+    assert _login(client, "sales@agency.local", "SuperSecureSales123!").status_code == 200
+
+    overview = client.get("/api/admin/overview")
+    assert overview.status_code == 200
+    assert overview.json()["total_conversations"] == 1
+    assert overview.json()["total_attachments"] == 1
+
+    listed = client.get("/api/admin/conversations?has_attachments=true&q=Bakery")
+    assert listed.status_code == 200
+    assert listed.json()["total"] == 1
+    assert listed.json()["items"][0]["attachment_count"] == 1
+
+    detail = client.get(f"/api/admin/conversations/{conv_id}")
+    assert detail.status_code == 200
+    user_msg = detail.json()["messages"][0]
+    assert (
+        user_msg["attachment"]["visual_summary"]
+        == "Minimal light-mode bakery landing page with pastry hero photo."
+    )
+
+    assert client.delete(f"/api/admin/conversations/{conv_id}").status_code == 403
+    assert client.get("/api/admin/audit-logs").status_code == 403
+
+
+def test_admin_delete_conversation_removes_files_and_writes_audit_log(
+    admin_env,
+    monkeypatch,
+):
+    client, upload_root = admin_env
+    monkeypatch.setattr(
+        "app.main.generate_reply_with_image",
+        lambda messages, image, preferred_language: (
+            "Got it!",
+            "Wireframe sketch of a booking calendar.",
+        ),
+    )
+
+    conv_id = client.post("/api/conversations", json={"title": "Delete me"}).json()["id"]
+    att_id = client.post(
+        f"/api/conversations/{conv_id}/attachments",
+        files={"file": ("wireframe.png", VALID_PNG_BYTES, "image/png")},
+    ).json()["id"]
+    client.post(
+        f"/api/conversations/{conv_id}/messages",
+        json={
+            "client_message_id": "del-msg-1",
+            "content": "Check this wireframe.",
+            "attachment_id": att_id,
+        },
+    )
+
+    stored_file = upload_root / conv_id / f"{att_id}.png"
+    assert stored_file.is_file()
+
+    assert _login(client, "admin@agency.local", "SuperSecureAdmin123!").status_code == 200
+    deleted = client.delete(f"/api/admin/conversations/{conv_id}")
+    assert deleted.status_code == 200
+    assert not stored_file.exists()
+    assert client.get(f"/api/admin/conversations/{conv_id}").status_code == 404
+
+    audit = client.get("/api/admin/audit-logs")
+    assert audit.status_code == 200
+    actions = [item["action"] for item in audit.json()["items"]]
+    assert "conversation.delete" in actions
+    assert "auth.login" in actions

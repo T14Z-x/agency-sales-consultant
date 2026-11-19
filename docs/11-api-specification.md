@@ -39,9 +39,14 @@ Request:
 {
   "message": "I need a website for my business",
   "client_message_id": "uuid",
-  "preferred_language": "auto"
+  "preferred_language": "auto",
+  "attachment_id": null
 }
 ```
+
+The local development API also provides image attachment endpoints:
+- `POST /api/conversations/{conversation_id}/attachments` (`multipart/form-data`, field `file`): validates PNG/JPEG/WebP magic bytes and a 5 MB limit, stores the image locally, and returns an `id` and `url` to reference via `attachment_id` on message submission (non-empty text is still required).
+- `GET /api/conversations/{conversation_id}/attachments/{attachment_id}`: serves the stored image with validated `Content-Type` and `X-Content-Type-Options: nosniff`.
 
 Response:
 ```json

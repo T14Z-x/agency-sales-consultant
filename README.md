@@ -15,7 +15,7 @@ An AI-powered sales consultant for website development agencies.
 
 This repository includes an in-progress foundation for the first vertical slice. See [`milestone.md`](milestone.md) for what is implemented, what remains incomplete, and the next steps. Conversation and message data persist in PostgreSQL, and the chat UI calls the API. A Gemini chat reply has been verified with synthetic data; continued use requires a local `LLM_API_KEY`.
 
-The chat and a dark, read-only request-flow canvas appear side by side. It highlights actual backend stages and timings for completed messages; it is not an editable n8n or LangGraph workflow.
+The customer-facing chat uses a responsive dark consultation workspace with a language selector and service-interest prompts. The backend still produces request-processing traces, but the permanent flow canvas is not shown to visitors.
 
 ## Start here
 
@@ -58,6 +58,23 @@ npm run dev
 docker compose up -d postgres
 python backend/run_migrations.py
 ```
+
+### Admin dashboard
+
+After applying migrations and installing backend dependencies, create an admin
+account from the `backend` directory. The command securely prompts for the
+password; do not pass it on the command line:
+
+```bash
+cd backend
+python create_admin.py --email you@example.com --name "Your Name" --role admin
+```
+
+Then open `http://localhost:3000/admin` and sign in with that account. The
+bootstrap command updates an existing account with the same email, so it can
+also be used to reset that account's password. The current dashboard scope is
+Phase A; see [`docs/19-admin-dashboard-plan.md`](docs/19-admin-dashboard-plan.md)
+for features that remain planned.
 
 The project intentionally keeps the first milestone lean: no SaaS tenancy, no outbound WhatsApp/email integrations and no autonomous pricing logic.
 
@@ -126,8 +143,12 @@ These are proposed defaults, not immutable requirements. See the open decisions 
 | `docs/15-business-knowledge-inventory.md` | Organise and approve agency materials |
 | `docs/16-implementation-plan.md` | First practical implementation sequence |
 | `docs/17-full-functionality-checklist.md` | Milestones and checklist for a complete embeddable sales consultant |
+| `docs/18-rebuild-guide.md` | Step-by-step guide to rebuild the current prototype from the starter documentation |
+| `docs/19-admin-dashboard-plan.md` | Phased implementation plan for the Admin & Operator Dashboard (`/admin`) |
 | `docs/decisions/architecture-decisions.md` | Decisions, assumptions and unresolved questions |
 | `ai-instructions/*` | AI coding context and engineering rules |
+| `.github/skills/image-understanding/SKILL.md` | Copilot guidance for implementing and verifying image understanding |
+| `tutorials/START-AGAIN.md` | Teammate onboarding and step-by-step/prompt rebuild tutorials |
 
 ## Change control
 

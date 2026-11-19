@@ -15,6 +15,7 @@ htmlcov/
 # Node
 frontend/node_modules/
 frontend/.next/
+frontend/.next-dev/
 frontend/out/
 frontend/coverage/
 frontend/npm-debug.log*
@@ -28,6 +29,7 @@ frontend/npm-debug.log*
 !**/.env.example
 
 # Local data and logs
+uploads/
 *.sqlite
 *.sqlite3
 *.db

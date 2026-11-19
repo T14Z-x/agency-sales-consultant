@@ -4,32 +4,48 @@ from datetime import datetime, timezone
 from time import perf_counter
 from typing import Literal
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, File, HTTPException, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
+from app.admin_auth import allowed_origins_list
+from app.admin_routes import router as admin_router
 from app.config import settings
 from app.database import database_is_available, get_db
 from app.llm_adapter import (
+    ImageInput,
     ModelConfigurationError,
     ModelProviderError,
     RepeatedReplyError,
     generate_reply,
+    generate_reply_with_image,
 )
 from app.models import Conversation as ConversationRecord
 from app.models import Message as MessageRecord
+from app.models import MessageAttachment as MessageAttachmentRecord
 from app.schemas import (
+    AttachmentSummary,
+    AttachmentUploadResponse,
     Conversation,
     ConversationCreateRequest,
+    Message,
     MessageCreateRequest,
     MessageResponse,
     ProcessingStep,
 )
+from app.storage import (
+    StorageError,
+    detect_image_mime_type,
+    read_image_bytes,
+    sanitize_filename,
+    save_image,
+)
 
 logger = logging.getLogger(__name__)
 MAX_CONTEXT_MESSAGES = 12
+UPLOAD_CHUNK_SIZE = 64 * 1024
 
 app = FastAPI(
     title="AI Sales Consultant API",
@@ -39,10 +55,12 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000"],
+    allow_origins=allowed_origins_list(),
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.include_router(admin_router)
 
 
 @app.get("/health")
@@ -85,6 +103,65 @@ def _trace_error(message: str, trace: list[ProcessingStep]) -> dict:
     }
 
 
+def _attachment_url(conversation_id: str, attachment_id: str) -> str:
+    return f"/api/conversations/{conversation_id}/attachments/{attachment_id}"
+
+
+def _serialize_attachment(
+    attachment: MessageAttachmentRecord | None,
+) -> AttachmentSummary | None:
+    if attachment is None:
+        return None
+    return AttachmentSummary(
+        id=attachment.id,
+        mime_type=attachment.mime_type,
+        original_filename=attachment.original_filename,
+        size_bytes=attachment.size_bytes,
+        url=_attachment_url(attachment.conversation_id, attachment.id),
+    )
+
+
+def _serialize_message(message: MessageRecord) -> Message:
+    return Message(
+        id=message.id,
+        role=message.role,
+        content=message.content,
+        created_at=message.created_at,
+        attachment=_serialize_attachment(message.attachment),
+    )
+
+
+def _serialize_conversation(conversation: ConversationRecord) -> Conversation:
+    return Conversation(
+        id=conversation.id,
+        title=conversation.title,
+        status=conversation.status,
+        preferred_language=conversation.preferred_language,
+        created_at=conversation.created_at,
+        messages=[_serialize_message(message) for message in conversation.messages],
+    )
+
+
+def _build_context_history(
+    history: list[MessageRecord],
+    current_user_message_id: str,
+) -> list[tuple[str, str]]:
+    context: list[tuple[str, str]] = []
+    for message in history:
+        content = message.content
+        if (
+            message.id != current_user_message_id
+            and message.attachment is not None
+            and message.attachment.visual_summary
+        ):
+            content = (
+                f"{content}\n"
+                f"[Attached image summary: {message.attachment.visual_summary}]"
+            )
+        context.append((message.role, content))
+    return context
+
+
 @app.post("/api/conversations", response_model=Conversation)
 def create_conversation(
     payload: ConversationCreateRequest,
@@ -111,20 +188,134 @@ def create_conversation(
     db.add(conversation)
     db.commit()
     db.refresh(conversation)
-    return Conversation.model_validate(conversation)
+    return _serialize_conversation(conversation)
 
 
 @app.get("/api/conversations/{conversation_id}", response_model=Conversation)
 def get_conversation(conversation_id: str, db: Session = Depends(get_db)):
     statement = (
         select(ConversationRecord)
-        .options(selectinload(ConversationRecord.messages))
+        .options(
+            selectinload(ConversationRecord.messages).selectinload(
+                MessageRecord.attachment
+            )
+        )
         .where(ConversationRecord.id == conversation_id)
     )
     conversation = db.execute(statement).scalar_one_or_none()
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
-    return Conversation.model_validate(conversation)
+    return _serialize_conversation(conversation)
+
+
+@app.post(
+    "/api/conversations/{conversation_id}/attachments",
+    response_model=AttachmentUploadResponse,
+    status_code=201,
+)
+async def upload_attachment(
+    conversation_id: str,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+):
+    conversation = db.get(ConversationRecord, conversation_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+
+    chunks: list[bytes] = []
+    total_bytes = 0
+    while True:
+        chunk = await file.read(UPLOAD_CHUNK_SIZE)
+        if not chunk:
+            break
+        total_bytes += len(chunk)
+        if total_bytes > settings.max_upload_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail="Image exceeds the 5 MB upload limit.",
+            )
+        chunks.append(chunk)
+
+    if total_bytes == 0:
+        raise HTTPException(status_code=400, detail="Uploaded image is empty.")
+
+    data = b"".join(chunks)
+    detected_mime = detect_image_mime_type(data)
+    if detected_mime is None:
+        raise HTTPException(
+            status_code=415,
+            detail="Only PNG, JPEG, and WebP images are supported.",
+        )
+
+    attachment_id = uuid.uuid4().hex
+    try:
+        storage_key, sha256_hex = save_image(
+            conversation_id=conversation_id,
+            attachment_id=attachment_id,
+            data=data,
+            mime_type=detected_mime,
+        )
+    except StorageError as error:
+        logger.error("Failed to store uploaded image: %s", error)
+        raise HTTPException(
+            status_code=500,
+            detail="Could not store the uploaded image.",
+        ) from error
+
+    attachment = MessageAttachmentRecord(
+        id=attachment_id,
+        conversation_id=conversation_id,
+        message_id=None,
+        storage_key=storage_key,
+        original_filename=sanitize_filename(file.filename),
+        mime_type=detected_mime,
+        size_bytes=total_bytes,
+        sha256=sha256_hex,
+        created_at=datetime.now(timezone.utc),
+    )
+    db.add(attachment)
+    db.commit()
+    db.refresh(attachment)
+
+    return AttachmentUploadResponse(
+        id=attachment.id,
+        conversation_id=attachment.conversation_id,
+        mime_type=attachment.mime_type,
+        original_filename=attachment.original_filename,
+        size_bytes=attachment.size_bytes,
+        url=_attachment_url(attachment.conversation_id, attachment.id),
+        created_at=attachment.created_at,
+    )
+
+
+@app.get("/api/conversations/{conversation_id}/attachments/{attachment_id}")
+def get_attachment(
+    conversation_id: str,
+    attachment_id: str,
+    db: Session = Depends(get_db),
+):
+    attachment = db.scalar(
+        select(MessageAttachmentRecord).where(
+            MessageAttachmentRecord.id == attachment_id,
+            MessageAttachmentRecord.conversation_id == conversation_id,
+        )
+    )
+    if attachment is None:
+        raise HTTPException(status_code=404, detail="Attachment not found")
+
+    try:
+        data = read_image_bytes(attachment.storage_key)
+    except (FileNotFoundError, StorageError) as error:
+        raise HTTPException(status_code=404, detail="Attachment file not found") from error
+
+    return Response(
+        content=data,
+        media_type=attachment.mime_type,
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Content-Disposition": "inline",
+        },
+    )
 
 
 @app.post(
@@ -158,12 +349,20 @@ def send_message(
     )
 
     step_started = perf_counter()
-    user_message = db.get(MessageRecord, payload.client_message_id)
+    user_message = db.execute(
+        select(MessageRecord)
+        .options(selectinload(MessageRecord.attachment))
+        .where(MessageRecord.id == payload.client_message_id)
+    ).scalar_one_or_none()
     if user_message is not None:
+        existing_attachment_id = (
+            user_message.attachment.id if user_message.attachment is not None else None
+        )
         if (
             user_message.role != "user"
             or user_message.conversation_id != conversation_id
             or user_message.content != payload.content
+            or existing_attachment_id != payload.attachment_id
         ):
             raise HTTPException(status_code=409, detail="Duplicate client message ID")
         previous_reply = db.scalar(
@@ -181,10 +380,27 @@ def send_message(
                 status="replayed",
                 started_at=step_started,
             )
-            return MessageResponse.model_validate(previous_reply).model_copy(
-                update={"processing_trace": trace}
-            )
+            return MessageResponse.model_validate(
+                _serialize_message(previous_reply)
+            ).model_copy(update={"processing_trace": trace})
+        attachment = user_message.attachment
     else:
+        attachment = None
+        if payload.attachment_id is not None:
+            attachment = db.scalar(
+                select(MessageAttachmentRecord).where(
+                    MessageAttachmentRecord.id == payload.attachment_id,
+                    MessageAttachmentRecord.conversation_id == conversation_id,
+                )
+            )
+            if attachment is None:
+                raise HTTPException(status_code=404, detail="Attachment not found")
+            if attachment.message_id is not None:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Attachment is already linked to another message",
+                )
+
         max_sequence = db.scalar(
             select(func.max(MessageRecord.sequence_no)).where(
                 MessageRecord.conversation_id == conversation_id
@@ -199,6 +415,10 @@ def send_message(
         )
         db.add(user_message)
         db.flush()
+        if attachment is not None:
+            attachment.message_id = user_message.id
+            db.flush()
+
     if payload.preferred_language is not None:
         conversation.preferred_language = payload.preferred_language
     _record_processing_step(
@@ -209,25 +429,70 @@ def send_message(
     )
 
     step_started = perf_counter()
-    history = db.scalars(
-        select(MessageRecord)
-        .where(MessageRecord.conversation_id == conversation_id)
-        .order_by(MessageRecord.sequence_no.desc())
-        .limit(MAX_CONTEXT_MESSAGES)
-    ).all()
+    history = list(
+        db.scalars(
+            select(MessageRecord)
+            .options(selectinload(MessageRecord.attachment))
+            .where(MessageRecord.conversation_id == conversation_id)
+            .order_by(MessageRecord.sequence_no.desc())
+            .limit(MAX_CONTEXT_MESSAGES)
+        ).all()
+    )
     history.reverse()
+    context_messages = _build_context_history(
+        history,
+        current_user_message_id=user_message.id,
+    )
     _record_processing_step(
         trace,
         "context_loaded",
         "PostgreSQL supplied the recent conversation context.",
         started_at=step_started,
     )
-    step_started = perf_counter()
-    try:
-        assistant_reply_text = generate_reply(
-            [(message.role, message.content) for message in history],
-            preferred_language=conversation.preferred_language,
+
+    image_input: ImageInput | None = None
+    if attachment is not None:
+        step_started = perf_counter()
+        try:
+            image_bytes = read_image_bytes(attachment.storage_key)
+        except (FileNotFoundError, StorageError) as error:
+            _record_processing_step(
+                trace,
+                "attachment_loaded",
+                "Could not load the attached image from storage.",
+                status="failed",
+                started_at=step_started,
+            )
+            db.commit()
+            raise HTTPException(
+                status_code=503,
+                detail=_trace_error(
+                    "Your message was saved, but the attached image could not be read.",
+                    trace,
+                ),
+            ) from error
+        image_input = ImageInput(data=image_bytes, mime_type=attachment.mime_type)
+        _record_processing_step(
+            trace,
+            "attachment_loaded",
+            "Loaded the attached image for visual analysis.",
+            started_at=step_started,
         )
+
+    step_started = perf_counter()
+    visual_summary: str | None = None
+    try:
+        if image_input is not None:
+            assistant_reply_text, visual_summary = generate_reply_with_image(
+                context_messages,
+                image=image_input,
+                preferred_language=conversation.preferred_language,
+            )
+        else:
+            assistant_reply_text = generate_reply(
+                context_messages,
+                preferred_language=conversation.preferred_language,
+            )
     except ModelConfigurationError as error:
         _record_processing_step(
             trace,
@@ -307,6 +572,9 @@ def send_message(
         "Gemini generated a reply and the API validated its JSON response.",
         started_at=step_started,
     )
+    if attachment is not None and visual_summary is not None:
+        attachment.visual_summary = visual_summary
+
     assistant_message = MessageRecord(
         id=uuid.uuid4().hex,
         conversation_id=conversation_id,
@@ -344,6 +612,6 @@ def send_message(
         "response_sent",
         "FastAPI returned the validated reply to the website chat.",
     )
-    return MessageResponse.model_validate(assistant_message).model_copy(
-        update={"processing_trace": trace}
-    )
+    return MessageResponse.model_validate(
+        _serialize_message(assistant_message)
+    ).model_copy(update={"processing_trace": trace})

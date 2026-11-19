@@ -14,6 +14,11 @@ class Settings(BaseSettings):
     llm_base_url: str = ""
     llm_temperature: float = 0.2
     llm_timeout_seconds: int = 30
+    llm_prompt_style: str = "human"
+    upload_dir: str = str(Path(__file__).resolve().parents[2] / "uploads")
+    max_upload_bytes: int = 5 * 1024 * 1024
+    admin_session_ttl_seconds: int = 28800
+    allowed_origins: str = "http://localhost:3000"
 
     model_config = SettingsConfigDict(
         env_file=Path(__file__).resolve().parents[2] / ".env",
