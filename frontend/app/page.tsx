@@ -44,6 +44,22 @@ type Theme = 'light' | 'dark';
 type ConversationResponse = {
   id: string;
   preferred_language: LanguagePreference;
+  messages?: Array<{
+    id: string;
+    role: 'assistant' | 'user';
+    content: string;
+    attachment?: {
+      id: string;
+      url: string;
+      original_filename: string;
+    } | null;
+  }>;
+};
+
+type RecentChat = {
+  id: string;
+  title: string;
+  updatedAt: string;
 };
 
 type AssistantMessageResponse = {
@@ -81,6 +97,7 @@ type IconName =
 type Suggestion = {
   id: string;
   title: string;
+  description: string;
   prompt: string;
   icon: IconName;
 };
@@ -91,7 +108,6 @@ type ChatCopy = {
   auto: string;
   bangla: string;
   brandName: string;
-  comingSoon: string;
   composerHint: string;
   composerHintImage: string;
   conversations: string;
@@ -104,18 +120,19 @@ type ChatCopy = {
   genericError: string;
   greeting: string;
   greetingSub: string;
-  help: string;
+  handoffSub: string;
+  handoffTitle: string;
   imageSizeError: string;
   imageStatuses: string[];
   imageTypeError: string;
   imageUploadError: string;
   languageLabel: string;
   menu: string;
-  myProjects: string;
   newChat: string;
   navigation: string;
   placeholder: string;
-  proposals: string;
+  recentChats: string;
+  recentChatsEmpty: string;
   closePreview: string;
   removeImage: string;
   attachImage: string;
@@ -127,11 +144,13 @@ type ChatCopy = {
   suggestions: Suggestion[];
   switchToDark: string;
   switchToLight: string;
+  talkToTeam: string;
   textStatuses: string[];
   you: string;
 };
 
 const apiBaseUrl = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8000';
+const RECENT_CHATS_STORAGE_KEY = 'ai_sales_recent_chats';
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 const ALLOWED_IMAGE_MIME_TYPES = new Set([
   'image/png',
@@ -146,7 +165,6 @@ const chatCopy = {
     auto: 'Auto',
     bangla: 'বাংলা',
     brandName: 'AI Sales Consultant',
-    comingSoon: 'Soon',
     composerHint: 'Enter to send · Shift + Enter for a new line',
     composerHintImage: 'Add a short note about your image, then send.',
     conversations: 'Conversations',
@@ -154,14 +172,16 @@ const chatCopy = {
     copy: 'Copy reply',
     dropOverlay: 'Drop your image to share it',
     dropZoneBody:
-      'Drop a design, ad creative, or screenshot here, paste it, or browse. I will look at it and tell you what I notice.',
-    dropZoneTitle: 'Share a design, brand reference, or screenshot',
+      'Drop a design, ad creative, or screenshot here, paste it, or browse.',
+    dropZoneTitle: 'Have a visual reference? Share an image',
     english: 'English',
     genericError: 'Something went wrong. Please try again.',
     greeting: 'What are you looking to build or grow?',
     greetingSub:
       'Tell me about your business and goals across branding, marketing, websites, software, or AI automation.',
-    help: 'Help',
+    handoffSub:
+      'Leave your email or WhatsApp/phone and our team will review this conversation and follow up.',
+    handoffTitle: 'Connect with our team',
     imageSizeError: 'That image is larger than 5 MB. Please choose a smaller one.',
     imageStatuses: [
       'Looking at your image…',
@@ -172,11 +192,11 @@ const chatCopy = {
     imageUploadError: 'Could not upload the image. Please try again.',
     languageLabel: 'Reply language',
     menu: 'Open menu',
-    myProjects: 'My Projects',
     newChat: 'New chat',
     navigation: 'Primary navigation',
     placeholder: 'Tell me about your business, goals, or project…',
-    proposals: 'Proposals',
+    recentChats: 'Recent chats',
+    recentChatsEmpty: 'Your recent consultations on this browser will appear here.',
     closePreview: 'Close image preview',
     removeImage: 'Remove image',
     attachImage: 'Attach an image',
@@ -189,6 +209,7 @@ const chatCopy = {
       {
         id: 'brand-creative',
         title: 'Brand & Design',
+        description: 'Identity systems, UI/UX, social & ad creatives',
         prompt:
           "I'm looking for branding, UI/UX design, or creative assets. What should we consider for my business?",
         icon: 'spark',
@@ -196,6 +217,7 @@ const chatCopy = {
       {
         id: 'digital-growth',
         title: 'Growth & Marketing',
+        description: 'Meta/Google ads, content strategy & SEO',
         prompt:
           "I want to grow with Meta/Google ads, social media, or SEO. How should we plan this?",
         icon: 'shop',
@@ -203,6 +225,7 @@ const chatCopy = {
       {
         id: 'tech-products',
         title: 'Web, Apps & CRM',
+        description: 'Business sites, e-commerce, web apps & CRM/ERP',
         prompt:
           "I need a website, e-commerce store, custom web app, or CRM/ERP system. What should we scope first?",
         icon: 'website',
@@ -210,6 +233,7 @@ const chatCopy = {
       {
         id: 'ai-automation',
         title: 'AI & Automation',
+        description: 'AI sales agents, chatbots & n8n/Make workflows',
         prompt:
           "I'd like to explore AI chatbots, lead qualification agents, or workflow automation (n8n/Make).",
         icon: 'layers',
@@ -217,6 +241,7 @@ const chatCopy = {
     ],
     switchToDark: 'Switch to dark mode',
     switchToLight: 'Switch to light mode',
+    talkToTeam: 'Talk to team',
     textStatuses: [
       'Reading your message…',
       'Thinking it through…',
@@ -230,7 +255,6 @@ const chatCopy = {
     auto: 'স্বয়ংক্রিয়',
     bangla: 'বাংলা',
     brandName: 'এআই সেলস কনসালট্যান্ট',
-    comingSoon: 'শীঘ্রই',
     composerHint: 'পাঠাতে Enter · নতুন লাইনে Shift + Enter',
     composerHintImage: 'ছবি সম্পর্কে একটি ছোট বার্তা লিখে পাঠান।',
     conversations: 'কথোপকথন',
@@ -238,14 +262,16 @@ const chatCopy = {
     copy: 'উত্তর কপি করুন',
     dropOverlay: 'ছবিটি এখানে ছেড়ে দিন',
     dropZoneBody:
-      'ডিজাইন, অ্যাড ক্রিয়েটিভ বা স্ক্রিনশট এখানে ফেলুন, পেস্ট করুন বা বেছে নিন। আমি দেখে বলব কী লক্ষ্য করছি।',
-    dropZoneTitle: 'একটি ডিজাইন, ব্র্যান্ড রেফারেন্স বা স্ক্রিনশট শেয়ার করুন',
+      'ডিজাইন, অ্যাড ক্রিয়েটিভ বা স্ক্রিনশট এখানে ফেলুন, পেস্ট করুন বা বেছে নিন।',
+    dropZoneTitle: 'কোনো ভিজ্যুয়াল রেফারেন্স থাকলে ছবি শেয়ার করুন',
     english: 'English',
     genericError: 'সমস্যা হয়েছে। আবার চেষ্টা করুন।',
     greeting: 'আপনার ব্যবসা নিয়ে কী তৈরি বা বাড়াতে চান?',
     greetingSub:
       'ব্র্যান্ডিং, মার্কেটিং, ওয়েবসাইট, সফটওয়্যার বা এআই অটোমেশন—আপনার লক্ষ্য সম্পর্কে বলুন, আমি গুছিয়ে নিতে সাহায্য করব।',
-    help: 'সাহায্য',
+    handoffSub:
+      'আপনার ইমেইল বা WhatsApp/ফোন নম্বর দিন—আমাদের টিম কথোপকথনটি দেখে আপনার সাথে যোগাযোগ করবে।',
+    handoffTitle: 'আমাদের টিমের সাথে কথা বলুন',
     imageSizeError: 'ছবিটি ৫ MB-এর বেশি। ছোট একটি ছবি বেছে নিন।',
     imageStatuses: [
       'আপনার ছবি দেখছি…',
@@ -256,11 +282,11 @@ const chatCopy = {
     imageUploadError: 'ছবি আপলোড করা যায়নি। আবার চেষ্টা করুন।',
     languageLabel: 'উত্তরের ভাষা',
     menu: 'মেনু খুলুন',
-    myProjects: 'আমার প্রজেক্ট',
     newChat: 'নতুন চ্যাট',
     navigation: 'প্রধান নেভিগেশন',
     placeholder: 'আপনার ব্যবসা, লক্ষ্য বা প্রজেক্ট সম্পর্কে লিখুন…',
-    proposals: 'প্রস্তাবনা',
+    recentChats: 'সাম্প্রতিক চ্যাট',
+    recentChatsEmpty: 'এই ব্রাউজারে আপনার সাম্প্রতিক কথোপকথন এখানে দেখা যাবে।',
     closePreview: 'ছবির প্রিভিউ বন্ধ করুন',
     removeImage: 'ছবি সরান',
     attachImage: 'ছবি যুক্ত করুন',
@@ -268,11 +294,12 @@ const chatCopy = {
     sendError: 'বার্তা পাঠানো যায়নি। আবার চেষ্টা করুন।',
     startError: 'কথোপকথন শুরু করা যায়নি। আবার চেষ্টা করুন।',
     statusUploading: 'ছবি আপলোড হচ্ছে…',
-    suggestionsLabel: 'একটি বিষয় দিয়ে শুরু করুন',
+    suggestionsLabel: 'আমাদের ৪টি স্টুডিও দেখুন',
     suggestions: [
       {
         id: 'brand-creative',
         title: 'ব্র্যান্ড ও ডিজাইন',
+        description: 'ব্র্যান্ড আইডেন্টিটি, UI/UX এবং ক্রিয়েটিভ অ্যাসেট',
         prompt:
           'আমি ব্র্যান্ডিং, UI/UX ডিজাইন বা ক্রিয়েটিভ অ্যাসেট নিয়ে আলোচনা করতে চাই। আমার ব্যবসার জন্য কী বিবেচনা করা উচিত?',
         icon: 'spark',
@@ -280,6 +307,7 @@ const chatCopy = {
       {
         id: 'digital-growth',
         title: 'গ্রোথ ও মার্কেটিং',
+        description: 'Meta/Google অ্যাড, সোশ্যাল মিডিয়া ও SEO',
         prompt:
           'আমি Meta/Google অ্যাড, সোশ্যাল মিডিয়া বা SEO নিয়ে কাজ করতে চাই। কীভাবে পরিকল্পনা করা উচিত?',
         icon: 'shop',
@@ -287,6 +315,7 @@ const chatCopy = {
       {
         id: 'tech-products',
         title: 'ওয়েব, অ্যাপ ও CRM',
+        description: 'ওয়েবসাইট, ই-কমার্স, ওয়েব অ্যাপ ও CRM/ERP',
         prompt:
           'আমার একটি ওয়েবসাইট, ই-কমার্স স্টোর, কাস্টম ওয়েব অ্যাপ বা CRM/ERP দরকার। শুরুতে কী কী ঠিক করা উচিত?',
         icon: 'website',
@@ -294,6 +323,7 @@ const chatCopy = {
       {
         id: 'ai-automation',
         title: 'এআই ও অটোমেশন',
+        description: 'AI চ্যাটবট, সেলস এজেন্ট ও n8n/Make অটোমেশন',
         prompt:
           'আমি AI চ্যাটবট, সেলস এজেন্ট বা ওয়ার্কফ্লো অটোমেশন (n8n/Make) নিয়ে আলোচনা করতে চাই।',
         icon: 'layers',
@@ -301,6 +331,7 @@ const chatCopy = {
     ],
     switchToDark: 'ডার্ক মোডে যান',
     switchToLight: 'লাইট মোডে যান',
+    talkToTeam: 'টিমের সাথে কথা বলুন',
     textStatuses: [
       'আপনার বার্তা পড়ছি…',
       'ভেবে দেখছি…',
@@ -431,6 +462,115 @@ function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function renderInlineMarkdown(text: string): ReactNode[] {
+  const tokens: ReactNode[] = [];
+  const pattern =
+    /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|\*[^*\n]+\*)/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let key = 0;
+
+  while ((match = pattern.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      tokens.push(text.slice(lastIndex, match.index));
+    }
+    const token = match[0];
+    if (token.startsWith('**') && token.endsWith('**')) {
+      tokens.push(<strong key={`b-${key++}`}>{token.slice(2, -2)}</strong>);
+    } else if (token.startsWith('`') && token.endsWith('`')) {
+      tokens.push(<code key={`c-${key++}`}>{token.slice(1, -1)}</code>);
+    } else if (token.startsWith('[')) {
+      const linkMatch = /^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/.exec(token);
+      if (linkMatch) {
+        tokens.push(
+          <a
+            href={linkMatch[2]}
+            key={`a-${key++}`}
+            rel="noopener noreferrer"
+            target="_blank"
+          >
+            {linkMatch[1]}
+          </a>,
+        );
+      } else {
+        tokens.push(token);
+      }
+    } else if (token.startsWith('*') && token.endsWith('*')) {
+      tokens.push(<em key={`i-${key++}`}>{token.slice(1, -1)}</em>);
+    }
+    lastIndex = pattern.lastIndex;
+  }
+
+  if (lastIndex < text.length) {
+    tokens.push(text.slice(lastIndex));
+  }
+  return tokens;
+}
+
+function FormattedMessage({ content }: { content: string }) {
+  const lines = content.replace(/\r\n/g, '\n').split('\n');
+  const blocks: ReactNode[] = [];
+  let listType: 'ul' | 'ol' | null = null;
+  let listItems: string[] = [];
+  let paragraphLines: string[] = [];
+
+  function flushParagraph() {
+    if (paragraphLines.length === 0) return;
+    const text = paragraphLines.join('\n').trim();
+    if (text) {
+      blocks.push(
+        <p key={`p-${blocks.length}`}>{renderInlineMarkdown(text)}</p>,
+      );
+    }
+    paragraphLines = [];
+  }
+
+  function flushList() {
+    if (!listType || listItems.length === 0) return;
+    const items = listItems.map((item, idx) => (
+      <li key={idx}>{renderInlineMarkdown(item)}</li>
+    ));
+    blocks.push(
+      listType === 'ul' ? (
+        <ul key={`ul-${blocks.length}`}>{items}</ul>
+      ) : (
+        <ol key={`ol-${blocks.length}`}>{items}</ol>
+      ),
+    );
+    listType = null;
+    listItems = [];
+  }
+
+  for (const rawLine of lines) {
+    const line = rawLine.trimEnd();
+    const ulMatch = /^\s*[-*•]\s+(.*)$/.exec(line);
+    const olMatch = /^\s*\d+\.\s+(.*)$/.exec(line);
+
+    if (ulMatch) {
+      flushParagraph();
+      if (listType === 'ol') flushList();
+      listType = 'ul';
+      listItems.push(ulMatch[1]);
+    } else if (olMatch) {
+      flushParagraph();
+      if (listType === 'ul') flushList();
+      listType = 'ol';
+      listItems.push(olMatch[1]);
+    } else if (line.trim() === '') {
+      flushParagraph();
+      flushList();
+    } else {
+      flushList();
+      paragraphLines.push(line);
+    }
+  }
+
+  flushParagraph();
+  flushList();
+
+  return <div className="message-markdown">{blocks}</div>;
+}
+
 export default function Home() {
   const [languagePreference, setLanguagePreference] =
     useState<LanguagePreference>('auto');
@@ -454,6 +594,8 @@ export default function Home() {
   const [handoffEmail, setHandoffEmail] = useState('');
   const [handoffPhone, setHandoffPhone] = useState('');
   const [handoffSaving, setHandoffSaving] = useState(false);
+  const [recentChats, setRecentChats] = useState<RecentChat[]>([]);
+  const [loadingChatId, setLoadingChatId] = useState<string | null>(null);
 
   const pendingMessageId = useRef<string | null>(null);
   const pendingAttachment = useRef<MessageAttachment | null>(null);
@@ -549,7 +691,123 @@ export default function Home() {
   useEffect(() => {
     const applied = document.documentElement.getAttribute('data-theme');
     setTheme(applied === 'dark' ? 'dark' : 'light');
+    try {
+      const saved = localStorage.getItem(RECENT_CHATS_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          setRecentChats(parsed.slice(0, 10));
+        }
+      }
+    } catch {
+      // Ignore storage errors in private browsing.
+    }
   }, []);
+
+  function saveRecentChat(id: string, titleText: string) {
+    const trimmed = titleText.trim().slice(0, 48) || 'Consultation';
+    setRecentChats((current) => {
+      const existing = current.find((item) => item.id === id);
+      const nextItem: RecentChat = {
+        id,
+        title: existing?.title || trimmed,
+        updatedAt: new Date().toISOString(),
+      };
+      const next = [nextItem, ...current.filter((item) => item.id !== id)].slice(
+        0,
+        10,
+      );
+      try {
+        localStorage.setItem(RECENT_CHATS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage errors.
+      }
+      return next;
+    });
+  }
+
+  async function openRecentChat(id: string) {
+    if (sending || loadingChatId) return;
+    setLoadingChatId(id);
+    setError(null);
+    try {
+      const response = await fetch(`${apiBaseUrl}/api/conversations/${id}`);
+      if (!response.ok) {
+        if (response.status === 404) {
+          setRecentChats((current) => {
+            const next = current.filter((item) => item.id !== id);
+            try {
+              localStorage.setItem(
+                RECENT_CHATS_STORAGE_KEY,
+                JSON.stringify(next),
+              );
+            } catch {
+              // Ignore
+            }
+            return next;
+          });
+        }
+        throw new Error(copy.genericError);
+      }
+      const data: ConversationResponse = await response.json();
+      setConversationId(data.id);
+      setLanguagePreference(data.preferred_language ?? 'auto');
+      setMessages(
+        (data.messages ?? []).map((msg) => ({
+          id: msg.id,
+          role: msg.role,
+          content: msg.content,
+          attachment: msg.attachment
+            ? {
+                id: msg.attachment.id,
+                url: `${apiBaseUrl}${msg.attachment.url}`,
+                originalFilename: msg.attachment.original_filename,
+              }
+            : undefined,
+        })),
+      );
+      setShowHandoffForm(false);
+      setHandoffSubmitted(false);
+      setSidebarOpen(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : copy.genericError);
+    } finally {
+      setLoadingChatId(null);
+    }
+  }
+
+  async function openHandoffManually() {
+    setSidebarOpen(false);
+    setError(null);
+    if (!conversationId) {
+      try {
+        const res = await fetch(`${apiBaseUrl}/api/conversations`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ preferred_language: languagePreference }),
+        });
+        if (!res.ok) throw new Error(copy.startError);
+        const created: ConversationResponse = await res.json();
+        setConversationId(created.id);
+        saveRecentChat(created.id, copy.talkToTeam);
+        setMessages([
+          {
+            id: crypto.randomUUID(),
+            role: 'assistant',
+            content:
+              interfaceLanguage === 'bn'
+                ? 'অবশ্যই! নিচের ফর্মে আপনার নাম ও যোগাযোগের তথ্য দিলে আমাদের টিম আপনার সাথে যোগাযোগ করবে।'
+                : 'Of course! Share your contact details below and our team will follow up with you shortly.',
+          },
+        ]);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : copy.startError);
+        return;
+      }
+    }
+    setHandoffSubmitted(false);
+    setShowHandoffForm(true);
+  }
 
   useEffect(() => {
     if (!copiedId) {
@@ -753,6 +1011,9 @@ export default function Home() {
         const conversation: ConversationResponse = await createResponse.json();
         activeConversationId = conversation.id;
         setConversationId(activeConversationId);
+        saveRecentChat(activeConversationId, content);
+      } else {
+        saveRecentChat(activeConversationId, content);
       }
 
       let uploadedAttachment = pendingAttachment.current;
@@ -932,28 +1193,42 @@ export default function Home() {
           <span>{copy.newChat}</span>
         </button>
 
-        <nav aria-label="Consultation" className="nav">
-          {(
-            [
-              ['chat', copy.conversations],
-              ['folder', copy.myProjects],
-              ['file', copy.proposals],
-              ['help', copy.help],
-            ] as [IconName, string][]
-          ).map(([icon, label]) => (
-            <button
-              aria-label={`${label}, ${copy.comingSoon}`}
-              className="nav-item"
-              disabled
-              key={label}
-              type="button"
-            >
-              <Icon name={icon} size={18} />
-              <span>{label}</span>
-              <small>{copy.comingSoon}</small>
-            </button>
-          ))}
+        <nav aria-label={copy.navigation} className="nav">
+          <div className="sidebar-section-label">{copy.recentChats}</div>
+          {recentChats.length === 0 ? (
+            <p className="recent-chat-empty">{copy.recentChatsEmpty}</p>
+          ) : (
+            <div className="recent-chats">
+              {recentChats.map((chat) => (
+                <button
+                  className={`recent-chat-item${
+                    chat.id === conversationId ? ' is-active' : ''
+                  }`}
+                  disabled={sending || loadingChatId === chat.id}
+                  key={chat.id}
+                  onClick={() => void openRecentChat(chat.id)}
+                  title={chat.title}
+                  type="button"
+                >
+                  <Icon name="chat" size={16} />
+                  <span>{chat.title}</span>
+                </button>
+              ))}
+            </div>
+          )}
         </nav>
+
+        <div className="sidebar-footer">
+          <button
+            className="sidebar-handoff-btn"
+            disabled={sending}
+            onClick={() => void openHandoffManually()}
+            type="button"
+          >
+            <Icon name="calendar" size={16} />
+            <span>{copy.talkToTeam}</span>
+          </button>
+        </div>
       </aside>
 
       <section
@@ -979,6 +1254,16 @@ export default function Home() {
           <span className="topbar-title">{copy.brandName}</span>
 
           <div className="topbar-actions">
+          <button
+            className="topbar-handoff-btn"
+            disabled={sending}
+            onClick={() => void openHandoffManually()}
+            title={copy.talkToTeam}
+            type="button"
+          >
+            <Icon name="calendar" size={15} />
+            <span>{copy.talkToTeam}</span>
+          </button>
           <div aria-label="Color theme" className="theme-pill" role="group">
             <button
               aria-label={copy.switchToLight}
@@ -1027,36 +1312,41 @@ export default function Home() {
               <h1>{copy.greeting}</h1>
               <p className="welcome-sub">{copy.greetingSub}</p>
 
+              <p className="suggestions-label">{copy.suggestionsLabel}</p>
+              <div className="suggestions-grid">
+                {copy.suggestions.map((suggestion) => (
+                  <button
+                    className="suggestion-card"
+                    disabled={sending}
+                    key={suggestion.id}
+                    onClick={() => selectSuggestion(suggestion.prompt)}
+                    type="button"
+                  >
+                    <span aria-hidden="true" className="suggestion-card-icon">
+                      <Icon name={suggestion.icon} size={18} />
+                    </span>
+                    <span className="suggestion-card-body">
+                      <strong>{suggestion.title}</strong>
+                      <span>{suggestion.description}</span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+
               <button
-                className="dropzone"
+                className="dropzone-compact"
                 disabled={sending}
                 onClick={() => fileInputRef.current?.click()}
                 type="button"
               >
                 <span aria-hidden="true" className="dropzone-icon">
-                  <Icon name="image" size={22} />
+                  <Icon name="image" size={18} />
                 </span>
                 <span className="dropzone-text">
                   <strong>{copy.dropZoneTitle}</strong>
                   <span>{copy.dropZoneBody}</span>
                 </span>
               </button>
-
-              <p className="suggestions-label">{copy.suggestionsLabel}</p>
-              <div className="suggestions">
-                {copy.suggestions.map((suggestion) => (
-                  <button
-                    className="chip"
-                    disabled={sending}
-                    key={suggestion.id}
-                    onClick={() => selectSuggestion(suggestion.prompt)}
-                    type="button"
-                  >
-                    <Icon name={suggestion.icon} size={18} />
-                    <span>{suggestion.title}</span>
-                  </button>
-                ))}
-              </div>
             </section>
           ) : (
             <section aria-label={copy.conversations} className="thread">
@@ -1092,7 +1382,11 @@ export default function Home() {
                         <span aria-hidden="true" className="scan-line" />
                       </button>
                     )}
-                    <p className="message-text">{message.content}</p>
+                    {message.role === 'assistant' ? (
+                      <FormattedMessage content={message.content} />
+                    ) : (
+                      <p className="message-text">{message.content}</p>
+                    )}
                     {message.role === 'assistant' && (
                       <button
                         className="copy-button"
@@ -1137,105 +1431,63 @@ export default function Home() {
                 </article>
               )}
               {showHandoffForm && conversationId && !handoffSubmitted && (
-                <form
-                  onSubmit={handleHandoffSubmit}
-                  style={{
-                    padding: 16,
-                    borderRadius: 16,
-                    border: '1px solid var(--line-strong)',
-                    background: 'var(--surface)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 10,
-                  }}
-                >
-                  <strong style={{ fontSize: '0.92rem' }}>
-                    {interfaceLanguage === 'bn'
-                      ? 'আমাদের টিমের সাথে যোগাযোগের তথ্য দিন'
-                      : 'Share your contact details for our team'}
-                  </strong>
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <form className="handoff-card" onSubmit={handleHandoffSubmit}>
+                  <div className="handoff-header">
+                    <strong>{copy.handoffTitle}</strong>
+                    <span>{copy.handoffSub}</span>
+                  </div>
+                  <div className="handoff-fields">
                     <input
+                      className="handoff-input"
                       onChange={(e) => setHandoffName(e.target.value)}
                       placeholder={interfaceLanguage === 'bn' ? 'আপনার নাম' : 'Your name'}
-                      style={{
-                        flex: 1,
-                        minWidth: 140,
-                        padding: '8px 12px',
-                        borderRadius: 10,
-                        border: '1px solid var(--line-strong)',
-                        background: 'var(--bg)',
-                      }}
                       value={handoffName}
                     />
                     <input
+                      className="handoff-input"
                       onChange={(e) => setHandoffEmail(e.target.value)}
                       placeholder={interfaceLanguage === 'bn' ? 'ইমেইল' : 'Email address'}
-                      style={{
-                        flex: 1,
-                        minWidth: 160,
-                        padding: '8px 12px',
-                        borderRadius: 10,
-                        border: '1px solid var(--line-strong)',
-                        background: 'var(--bg)',
-                      }}
                       type="email"
                       value={handoffEmail}
                     />
                     <input
+                      className="handoff-input"
                       onChange={(e) => setHandoffPhone(e.target.value)}
                       placeholder={interfaceLanguage === 'bn' ? 'ফোন / WhatsApp' : 'Phone / WhatsApp'}
-                      style={{
-                        flex: 1,
-                        minWidth: 140,
-                        padding: '8px 12px',
-                        borderRadius: 10,
-                        border: '1px solid var(--line-strong)',
-                        background: 'var(--bg)',
-                      }}
                       value={handoffPhone}
                     />
                   </div>
-                  <div style={{ display: 'flex', gap: 8 }}>
+                  <div className="handoff-actions">
                     <button
+                      className="handoff-submit"
                       disabled={handoffSaving || (!handoffEmail.trim() && !handoffPhone.trim())}
-                      style={{
-                        padding: '8px 16px',
-                        borderRadius: 10,
-                        border: 0,
-                        background: 'var(--accent)',
-                        color: '#fff',
-                        fontWeight: 600,
-                      }}
                       type="submit"
                     >
                       {handoffSaving
                         ? '...'
                         : interfaceLanguage === 'bn'
-                          ? 'রিকোয়েস্ট পাঠান'
+                          ? 'রিকোয়েস্ট পাঠান'
                           : 'Request Follow-up'}
                     </button>
                     <button
+                      className="handoff-dismiss"
                       onClick={() => setShowHandoffForm(false)}
-                      style={{
-                        padding: '8px 14px',
-                        borderRadius: 10,
-                        border: '1px solid var(--line-strong)',
-                        background: 'transparent',
-                      }}
                       type="button"
                     >
-                      {interfaceLanguage === 'bn' ? 'এখন নয়' : 'Dismiss'}
+                      {interfaceLanguage === 'bn' ? 'এখন নয়' : 'Dismiss'}
                     </button>
                   </div>
                 </form>
               )}
               {handoffSubmitted && (
-                <p className="error is-info" role="status">
-                  {interfaceLanguage === 'bn'
-                    ? 'ধন্যবাদ! আপনার যোগাযোগের তথ্য আমাদের টিমের কিউতে যুক্ত হয়েছে।'
-                    : 'Thanks! Your contact details have been logged for our team to follow up.'}
-                </p>
+                <div className="handoff-success" role="status">
+                  <Icon name="check" size={18} />
+                  <span>
+                    {interfaceLanguage === 'bn'
+                      ? 'ধন্যবাদ! আপনার যোগাযোগের তথ্য আমাদের টিমের কিউতে যুক্ত হয়েছে।'
+                      : 'Thanks! Your contact details have been logged for our team to follow up.'}
+                  </span>
+                </div>
               )}
               <div ref={messagesEndRef} />
             </section>
