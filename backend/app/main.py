@@ -57,6 +57,11 @@ from app.storage import (
     sanitize_filename,
     save_image,
 )
+from app.url_audit import (
+    audit_website_url,
+    extract_first_url,
+    format_audit_for_sales_context,
+)
 
 logger = logging.getLogger(__name__)
 MAX_CONTEXT_MESSAGES = 12
@@ -519,11 +524,26 @@ def send_message(
             lead=lead,
             reason=handoff_reason,
         )
+    website_audit_text: str | None = None
+    detected_url = extract_first_url(payload.content)
+    if detected_url:
+        audit_started = perf_counter()
+        audit_result = audit_website_url(detected_url)
+        website_audit_text = format_audit_for_sales_context(audit_result)
+        _record_processing_step(
+            trace,
+            "url_audited",
+            f"Inspected live website URL ({audit_result.status}).",
+            status="completed" if audit_result.status == "ok" else "warning",
+            started_at=audit_started,
+        )
+
     sales_context = build_sales_context_prompt(
         lead,
         approved_services,
         approved_knowledge=approved_knowledge,
         active_handoff=active_handoff,
+        website_audit_text=website_audit_text,
     )
 
     visual_summary: str | None = None
