@@ -22,11 +22,19 @@ export type AdminConversationSummary = {
   last_message_preview: string | null;
 };
 
+export type DailyActivityPoint = {
+  date: string;
+  label: string;
+  conversations: number;
+  messages: number;
+};
+
 export type AdminOverview = {
   total_conversations: number;
   total_messages: number;
   total_attachments: number;
   languages: Record<string, number>;
+  daily_activity: DailyActivityPoint[];
   recent_conversations: AdminConversationSummary[];
 };
 
@@ -81,6 +89,137 @@ export type AuditLogList = {
   total: number;
   limit: number;
   offset: number;
+};
+
+export type DivisionKey =
+  | 'brand-creative'
+  | 'digital-growth'
+  | 'tech-products'
+  | 'ai-automation';
+
+export const DIVISION_LABELS: Record<DivisionKey, string> = {
+  'brand-creative': 'Brand & Creative',
+  'digital-growth': 'Digital Growth',
+  'tech-products': 'Tech & Products',
+  'ai-automation': 'AI & Automation',
+};
+
+export type ServiceItem = {
+  id: string;
+  slug: string;
+  division: DivisionKey;
+  name: string;
+  description: string;
+  capabilities: string[];
+  exclusions: string[];
+  deliverables: string[];
+  engagement_models: string[];
+  requires_discovery: boolean;
+  approval_status: 'draft' | 'approved' | 'archived';
+  version: number;
+  approved_at: string | null;
+  updated_at: string;
+};
+
+export type ProfileFactItem = {
+  id: string;
+  field_name: string;
+  value_text: string;
+  evidence_message_id: string | null;
+  evidence_quote: string | null;
+  source: string;
+  confidence: number;
+  confirmation_status: 'unconfirmed' | 'confirmed' | 'corrected' | 'rejected';
+  updated_at: string;
+};
+
+export type LeadNoteItem = {
+  id: string;
+  body: string;
+  author_name: string | null;
+  created_at: string;
+};
+
+export type LeadSummaryItem = {
+  id: string;
+  conversation_id: string | null;
+  contact_name: string | null;
+  contact_email: string | null;
+  company_name: string | null;
+  business_type: string | null;
+  stage: string;
+  fit_level: string;
+  intent_level: string;
+  readiness_level: string;
+  recommended_service_slug: string | null;
+  recommended_services: string[];
+  requires_technical_review: boolean;
+  recommendation_confidence: string;
+  fact_count: number;
+  updated_at: string;
+};
+
+export type LeadListResponse = {
+  items: LeadSummaryItem[];
+  total: number;
+};
+
+export type LeadDetailResponse = {
+  id: string;
+  conversation_id: string | null;
+  contact_name: string | null;
+  contact_email: string | null;
+  contact_phone: string | null;
+  company_name: string | null;
+  stage: string;
+  fit_level: string;
+  intent_level: string;
+  readiness_level: string;
+  recommended_service_slug: string | null;
+  recommended_services: string[];
+  requires_technical_review: boolean;
+  recommendation_confidence: string;
+  recommendation_reason: string | null;
+  missing_info: string[];
+  facts: ProfileFactItem[];
+  notes: LeadNoteItem[];
+  created_at: string;
+  updated_at: string;
+};
+
+export type KnowledgeCategory =
+  | 'faq'
+  | 'engagement_model'
+  | 'policy'
+  | 'process'
+  | 'portfolio'
+  | 'agency_profile';
+
+export type KnowledgeDocItem = {
+  id: string;
+  slug: string;
+  title: string;
+  category: KnowledgeCategory;
+  audience: 'customer_facing' | 'internal_only';
+  content: string;
+  approval_status: 'draft' | 'approved' | 'archived';
+  approved_at: string | null;
+  updated_at: string;
+};
+
+export type HandoffItem = {
+  id: string;
+  conversation_id: string;
+  lead_id: string | null;
+  reason: string;
+  status: 'open' | 'in_progress' | 'resolved';
+  contact_name: string | null;
+  contact_email: string | null;
+  contact_phone: string | null;
+  notes: string | null;
+  resolution_note: string | null;
+  created_at: string;
+  resolved_at: string | null;
 };
 
 export class AdminApiError extends Error {

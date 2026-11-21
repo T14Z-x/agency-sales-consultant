@@ -91,3 +91,28 @@
 - Backend suite: **34 passed**. Frontend lint and production build succeeded.
 - Diagnosed the admin UI stuck at “Checking admin session…”: Next.js development and production builds shared `.next`, leaving the running dev server with missing chunks (404s and `Cannot find module`).
 - Separated development output into `.next-dev`, retained production output in `.next`, and documented the secure CLI admin-account setup. CORS preflight and the active admin API routes were verified.
+
+## Service Catalogue, Profile Extraction & Recommendations (implemented)
+
+- Added migration `006_create_service_catalog.sql` seeding the 9 initial agency services from `docs/00-project-overview.md` in `draft` status, plus migration `007_create_leads_and_profiles.sql` (`leads`, `profile_facts`, `lead_notes`).
+- Added `backend/app/sales_intelligence.py` with evidence-backed profile fact extraction (`ExtractedProfileUpdate`), safe merge rules (never overwriting operator-confirmed/corrected facts), separate fit/intent/readiness dimensions, and deterministic matching against **approved** services only.
+- Integrated `extract_profile_facts` and `sales_context` into `backend/app/llm_adapter.py` and `backend/app/main.py` (including storing image `visual_summary` as `design_preferences` evidence).
+- Added `/api/admin/services*` (create, edit, approve, archive with audit logs) and `/api/admin/leads*` (list, detail, update stage/contact, confirm/correct/reject facts, internal notes) in `backend/app/admin_routes.py`.
+- Added `/admin/services`, `/admin/leads`, and `/admin/leads/[id]` UI pages in Next.js.
+- Applied migrations `006` and `007` to local PostgreSQL (`Applied 7 migration(s).`).
+
+## Multi-Division Agency Expansion — Phases 1–3 (implemented)
+
+- Added migration `008_expand_service_catalog_divisions.sql` adding `division`, `deliverables_json`, `engagement_models_json`, and `requires_discovery` to `service_catalog`, plus `recommended_services_json` and `requires_technical_review` to `leads`, and seeding all 15 additional services across the 4 divisions (`brand-creative`, `digital-growth`, `tech-products`, `ai-automation`) as `draft`.
+- Updated `prompts/human.md` and `prompts/classic.md` to cover all 4 agency divisions without hardcoding an unconfirmed brand name, and added Section 6 commercial guardrails (separate ad spend/API/hosting costs, no guaranteed rankings/ROAS, discovery required for CRM/ERP and complex AI).
+- Upgraded `backend/app/sales_intelligence.py` with division-aware profile fields (`service_interest_area`, `current_channels_or_tools`, `engagement_model_preference`), 4-division matching synonyms, and multi-service recommendations (`recommended_services_json` + `requires_technical_review`).
+- Updated `/api/admin/services*`, `/api/admin/leads*`, `/admin/services`, `/admin/leads`, and `/` starter chips (Brand & Design, Growth & Marketing, Web, Apps & CRM, AI & Automation).
+- Applied migration `008` locally (`Applied 8 migration(s).`).
+
+## Approved Knowledge Base & Human Handoff Queue (implemented)
+
+- Added migration `009_create_knowledge_and_handoffs.sql` (`knowledge_documents` with 4 seeded `draft` agency policies/process docs + `handoff_requests`), plus ORM models (`KnowledgeDocument`, `HandoffRequest`).
+- Added `retrieve_approved_knowledge()` (strictly `approved` + `customer_facing`), `detect_handoff_reason()` (`human_requested`, `quote_requested`, `discovery_required`), and `create_or_update_handoff()` in `backend/app/sales_intelligence.py`.
+- Added `POST /api/conversations/{id}/handoff` and automatic handoff + knowledge grounding in `backend/app/main.py`, plus an inline callback contact form in `frontend/app/page.tsx` when a handoff is suggested.
+- Added `/api/admin/knowledge*` and `/api/admin/handoffs*` endpoints and `/admin/knowledge` + `/admin/handoffs` UI pages.
+- Applied migration `009` locally (`Applied 9 migration(s).`).

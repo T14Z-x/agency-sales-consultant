@@ -45,9 +45,10 @@ def test_google_adapter_requests_stateless_structured_output(monkeypatch):
     assert request["response_format"]["mime_type"] == "application/json"
     assert request_options["client"]["api_key"] == "test-key"
     assert "Banglish" in request["system_instruction"]
-    assert "Do not claim that the agency offers a specific service" in request[
-        "system_instruction"
-    ]
+    assert (
+        "Only recommend specific agency services"
+        in " ".join(request["system_instruction"].split())
+    )
 
 
 def test_google_adapter_repairs_a_repeated_reply(monkeypatch):
@@ -286,7 +287,7 @@ def test_google_adapter_rejects_vision_response_missing_visual_summary(monkeypat
 @pytest.mark.parametrize(
     ("style", "expected_phrase"),
     [
-        ("human", "senior website consultant"),
+        ("human", "senior consultant for a creative"),
         ("classic", "You are an AI sales consultant"),
     ],
 )

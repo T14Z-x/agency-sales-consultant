@@ -40,12 +40,12 @@ export default function AdminLoginPage() {
   return (
     <main className="admin-login-page">
       <form className="admin-login-card" onSubmit={handleSubmit}>
-        <div className="admin-brand">
-          <span aria-hidden="true" className="brand-mark">
-            A
+        <div className="admin-brand" style={{ paddingBottom: 4 }}>
+          <span aria-hidden="true" className="admin-brand-mark">
+            S
           </span>
-          <span className="brand-text">
-            <strong>Admin Console</strong>
+          <span className="admin-brand-text">
+            <strong>Sales Console</strong>
             <small>Sign in to manage conversations</small>
           </span>
         </div>

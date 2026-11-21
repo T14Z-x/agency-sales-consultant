@@ -36,6 +36,29 @@ class Message(BaseModel):
 
 class MessageResponse(Message):
     processing_trace: list[ProcessingStep] = Field(default_factory=list)
+    handoff_suggested: bool = False
+    handoff_id: str | None = None
+
+
+class HandoffCreateRequest(BaseModel):
+    reason: Literal[
+        "human_requested",
+        "quote_requested",
+        "discovery_required",
+        "other",
+    ] = "human_requested"
+    contact_name: str | None = Field(default=None, max_length=255)
+    contact_email: str | None = Field(default=None, max_length=255)
+    contact_phone: str | None = Field(default=None, max_length=64)
+    notes: str | None = Field(default=None, max_length=2000)
+
+
+class HandoffCreateResponse(BaseModel):
+    id: str
+    conversation_id: str
+    reason: str
+    status: str
+    created_at: datetime
 
 
 class ConversationCreateRequest(BaseModel):

@@ -1,3 +1,4 @@
+import inspect
 import logging
 import uuid
 from datetime import datetime, timezone
@@ -19,10 +20,22 @@ from app.llm_adapter import (
     ModelConfigurationError,
     ModelProviderError,
     RepeatedReplyError,
+    extract_profile_facts,
     generate_reply,
     generate_reply_with_image,
 )
+from app.sales_intelligence import (
+    ExtractedField,
+    ExtractedProfileUpdate,
+    build_sales_context_prompt,
+    create_or_update_handoff,
+    detect_handoff_reason,
+    recompute_lead_intelligence,
+    retrieve_approved_knowledge,
+    upsert_lead_and_merge_facts,
+)
 from app.models import Conversation as ConversationRecord
+from app.models import Lead as LeadRecord
 from app.models import Message as MessageRecord
 from app.models import MessageAttachment as MessageAttachmentRecord
 from app.schemas import (
@@ -30,6 +43,8 @@ from app.schemas import (
     AttachmentUploadResponse,
     Conversation,
     ConversationCreateRequest,
+    HandoffCreateRequest,
+    HandoffCreateResponse,
     Message,
     MessageCreateRequest,
     MessageResponse,
@@ -480,19 +495,65 @@ def send_message(
         )
 
     step_started = perf_counter()
+    lead = None
+    sales_context: str | None = None
+    try:
+        extracted = extract_profile_facts(context_messages)
+    except ModelProviderError:
+        extracted = ExtractedProfileUpdate()
+
+    lead = upsert_lead_and_merge_facts(
+        db,
+        conversation_id=conversation_id,
+        extracted=extracted,
+        evidence_message_id=user_message.id,
+    )
+    approved_services = recompute_lead_intelligence(db, lead)
+    approved_knowledge = retrieve_approved_knowledge(db, payload.content)
+    active_handoff = None
+    handoff_reason = detect_handoff_reason(payload.content, lead)
+    if handoff_reason is not None:
+        active_handoff, _ = create_or_update_handoff(
+            db,
+            conversation_id=conversation_id,
+            lead=lead,
+            reason=handoff_reason,
+        )
+    sales_context = build_sales_context_prompt(
+        lead,
+        approved_services,
+        approved_knowledge=approved_knowledge,
+        active_handoff=active_handoff,
+    )
+
     visual_summary: str | None = None
     try:
         if image_input is not None:
-            assistant_reply_text, visual_summary = generate_reply_with_image(
-                context_messages,
-                image=image_input,
-                preferred_language=conversation.preferred_language,
-            )
+            if "sales_context" in inspect.signature(generate_reply_with_image).parameters:
+                assistant_reply_text, visual_summary = generate_reply_with_image(
+                    context_messages,
+                    image=image_input,
+                    preferred_language=conversation.preferred_language,
+                    sales_context=sales_context,
+                )
+            else:
+                assistant_reply_text, visual_summary = generate_reply_with_image(
+                    context_messages,
+                    image=image_input,
+                    preferred_language=conversation.preferred_language,
+                )
         else:
-            assistant_reply_text = generate_reply(
-                context_messages,
-                preferred_language=conversation.preferred_language,
-            )
+            if "sales_context" in inspect.signature(generate_reply).parameters:
+                assistant_reply_text = generate_reply(
+                    context_messages,
+                    preferred_language=conversation.preferred_language,
+                    sales_context=sales_context,
+                )
+            else:
+                assistant_reply_text = generate_reply(
+                    context_messages,
+                    preferred_language=conversation.preferred_language,
+                )
     except ModelConfigurationError as error:
         _record_processing_step(
             trace,
@@ -574,6 +635,19 @@ def send_message(
     )
     if attachment is not None and visual_summary is not None:
         attachment.visual_summary = visual_summary
+        if lead is not None:
+            upsert_lead_and_merge_facts(
+                db,
+                conversation_id=conversation_id,
+                extracted=ExtractedProfileUpdate(
+                    design_preferences=ExtractedField(
+                        value=visual_summary[:500],
+                        evidence_quote="Visual summary from uploaded image",
+                    )
+                ),
+                evidence_message_id=user_message.id,
+            )
+            recompute_lead_intelligence(db, lead)
 
     assistant_message = MessageRecord(
         id=uuid.uuid4().hex,
@@ -614,4 +688,50 @@ def send_message(
     )
     return MessageResponse.model_validate(
         _serialize_message(assistant_message)
-    ).model_copy(update={"processing_trace": trace})
+    ).model_copy(
+        update={
+            "processing_trace": trace,
+            "handoff_suggested": bool(
+                active_handoff is not None
+                and not (active_handoff.contact_email or active_handoff.contact_phone)
+            ),
+            "handoff_id": active_handoff.id if active_handoff is not None else None,
+        }
+    )
+
+
+@app.post(
+    "/api/conversations/{conversation_id}/handoff",
+    response_model=HandoffCreateResponse,
+)
+def request_handoff(
+    conversation_id: str,
+    payload: HandoffCreateRequest,
+    db: Session = Depends(get_db),
+):
+    conversation = db.get(ConversationRecord, conversation_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+
+    lead = db.scalar(
+        select(LeadRecord).where(LeadRecord.conversation_id == conversation_id)
+    )
+    handoff, _ = create_or_update_handoff(
+        db,
+        conversation_id=conversation_id,
+        lead=lead,
+        reason=payload.reason,
+        contact_name=payload.contact_name,
+        contact_email=payload.contact_email,
+        contact_phone=payload.contact_phone,
+        notes=payload.notes,
+    )
+    db.commit()
+    db.refresh(handoff)
+    return HandoffCreateResponse(
+        id=handoff.id,
+        conversation_id=handoff.conversation_id,
+        reason=handoff.reason,
+        status=handoff.status,
+        created_at=handoff.created_at,
+    )

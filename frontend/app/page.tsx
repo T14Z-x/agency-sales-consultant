@@ -49,6 +49,8 @@ type ConversationResponse = {
 type AssistantMessageResponse = {
   role: 'assistant';
   content: string;
+  handoff_suggested?: boolean;
+  handoff_id?: string | null;
 };
 
 type ApiErrorDetail = {
@@ -72,6 +74,7 @@ type IconName =
   | 'plus'
   | 'send'
   | 'shop'
+  | 'spark'
   | 'sun'
   | 'website';
 
@@ -138,7 +141,7 @@ const ALLOWED_IMAGE_MIME_TYPES = new Set([
 
 const chatCopy = {
   en: {
-    agency: 'Website development agency',
+    agency: 'Creative, Digital & AI Agency',
     assistantLabel: 'Consultant',
     auto: 'Auto',
     bangla: 'বাংলা',
@@ -151,13 +154,13 @@ const chatCopy = {
     copy: 'Copy reply',
     dropOverlay: 'Drop your image to share it',
     dropZoneBody:
-      'Drop an image here, paste it, or browse. I will look at it and tell you what I notice.',
-    dropZoneTitle: 'Share a design or screenshot',
+      'Drop a design, ad creative, or screenshot here, paste it, or browse. I will look at it and tell you what I notice.',
+    dropZoneTitle: 'Share a design, brand reference, or screenshot',
     english: 'English',
     genericError: 'Something went wrong. Please try again.',
-    greeting: 'What are you looking to build?',
+    greeting: 'What are you looking to build or grow?',
     greetingSub:
-      'Tell me about your business and goals, or share a design you like. I will help you shape the website.',
+      'Tell me about your business and goals across branding, marketing, websites, software, or AI automation.',
     help: 'Help',
     imageSizeError: 'That image is larger than 5 MB. Please choose a smaller one.',
     imageStatuses: [
@@ -172,7 +175,7 @@ const chatCopy = {
     myProjects: 'My Projects',
     newChat: 'New chat',
     navigation: 'Primary navigation',
-    placeholder: 'Describe your business or ask a question…',
+    placeholder: 'Tell me about your business, goals, or project…',
     proposals: 'Proposals',
     closePreview: 'Close image preview',
     removeImage: 'Remove image',
@@ -181,34 +184,34 @@ const chatCopy = {
     sendError: 'Could not send your message. Please try again.',
     startError: 'Could not start the conversation. Please try again.',
     statusUploading: 'Uploading your image…',
-    suggestionsLabel: 'Start with a topic',
+    suggestionsLabel: 'Explore our 4 studios',
     suggestions: [
       {
-        id: 'business-website',
-        title: 'A business website',
+        id: 'brand-creative',
+        title: 'Brand & Design',
         prompt:
-          "I'd like to discuss a business website. What should we consider for my business?",
-        icon: 'website',
+          "I'm looking for branding, UI/UX design, or creative assets. What should we consider for my business?",
+        icon: 'spark',
       },
       {
-        id: 'ecommerce-website',
-        title: 'An online store',
+        id: 'digital-growth',
+        title: 'Growth & Marketing',
         prompt:
-          "I'd like to discuss an e-commerce website. What should we consider for my products and customers?",
+          "I want to grow with Meta/Google ads, social media, or SEO. How should we plan this?",
         icon: 'shop',
       },
       {
-        id: 'booking-website',
-        title: 'Online bookings',
+        id: 'tech-products',
+        title: 'Web, Apps & CRM',
         prompt:
-          "I'd like to discuss online bookings. What should we consider for my appointments or reservations?",
-        icon: 'calendar',
+          "I need a website, e-commerce store, custom web app, or CRM/ERP system. What should we scope first?",
+        icon: 'website',
       },
       {
-        id: 'custom-web-app',
-        title: 'A custom web app',
+        id: 'ai-automation',
+        title: 'AI & Automation',
         prompt:
-          "I'd like to discuss a custom web app. What should we consider about my business workflow?",
+          "I'd like to explore AI chatbots, lead qualification agents, or workflow automation (n8n/Make).",
         icon: 'layers',
       },
     ],
@@ -222,7 +225,7 @@ const chatCopy = {
     you: 'You',
   },
   bn: {
-    agency: 'ওয়েবসাইট ডেভেলপমেন্ট এজেন্সি',
+    agency: 'ক্রিয়েটিভ, ডিজিটাল ও এআই এজেন্সি',
     assistantLabel: 'কনসালট্যান্ট',
     auto: 'স্বয়ংক্রিয়',
     bangla: 'বাংলা',
@@ -235,13 +238,13 @@ const chatCopy = {
     copy: 'উত্তর কপি করুন',
     dropOverlay: 'ছবিটি এখানে ছেড়ে দিন',
     dropZoneBody:
-      'ছবি এখানে ফেলুন, পেস্ট করুন বা বেছে নিন। আমি দেখে বলব কী লক্ষ্য করছি।',
-    dropZoneTitle: 'একটি ডিজাইন বা স্ক্রিনশট শেয়ার করুন',
+      'ডিজাইন, অ্যাড ক্রিয়েটিভ বা স্ক্রিনশট এখানে ফেলুন, পেস্ট করুন বা বেছে নিন। আমি দেখে বলব কী লক্ষ্য করছি।',
+    dropZoneTitle: 'একটি ডিজাইন, ব্র্যান্ড রেফারেন্স বা স্ক্রিনশট শেয়ার করুন',
     english: 'English',
     genericError: 'সমস্যা হয়েছে। আবার চেষ্টা করুন।',
-    greeting: 'আপনি কী তৈরি করতে চান?',
+    greeting: 'আপনার ব্যবসা নিয়ে কী তৈরি বা বাড়াতে চান?',
     greetingSub:
-      'আপনার ব্যবসা ও লক্ষ্য সম্পর্কে বলুন, অথবা পছন্দের একটি ডিজাইন শেয়ার করুন। ওয়েবসাইট গুছিয়ে নিতে সাহায্য করব।',
+      'ব্র্যান্ডিং, মার্কেটিং, ওয়েবসাইট, সফটওয়্যার বা এআই অটোমেশন—আপনার লক্ষ্য সম্পর্কে বলুন, আমি গুছিয়ে নিতে সাহায্য করব।',
     help: 'সাহায্য',
     imageSizeError: 'ছবিটি ৫ MB-এর বেশি। ছোট একটি ছবি বেছে নিন।',
     imageStatuses: [
@@ -256,7 +259,7 @@ const chatCopy = {
     myProjects: 'আমার প্রজেক্ট',
     newChat: 'নতুন চ্যাট',
     navigation: 'প্রধান নেভিগেশন',
-    placeholder: 'আপনার ব্যবসা সম্পর্কে লিখুন বা প্রশ্ন করুন…',
+    placeholder: 'আপনার ব্যবসা, লক্ষ্য বা প্রজেক্ট সম্পর্কে লিখুন…',
     proposals: 'প্রস্তাবনা',
     closePreview: 'ছবির প্রিভিউ বন্ধ করুন',
     removeImage: 'ছবি সরান',
@@ -268,31 +271,31 @@ const chatCopy = {
     suggestionsLabel: 'একটি বিষয় দিয়ে শুরু করুন',
     suggestions: [
       {
-        id: 'business-website',
-        title: 'বিজনেস ওয়েবসাইট',
+        id: 'brand-creative',
+        title: 'ব্র্যান্ড ও ডিজাইন',
         prompt:
-          'আমি একটি বিজনেস ওয়েবসাইট নিয়ে আলোচনা করতে চাই। আমার ব্যবসার জন্য কী কী বিবেচনা করা উচিত?',
-        icon: 'website',
+          'আমি ব্র্যান্ডিং, UI/UX ডিজাইন বা ক্রিয়েটিভ অ্যাসেট নিয়ে আলোচনা করতে চাই। আমার ব্যবসার জন্য কী বিবেচনা করা উচিত?',
+        icon: 'spark',
       },
       {
-        id: 'ecommerce-website',
-        title: 'অনলাইন স্টোর',
+        id: 'digital-growth',
+        title: 'গ্রোথ ও মার্কেটিং',
         prompt:
-          'আমি একটি ই-কমার্স ওয়েবসাইট নিয়ে আলোচনা করতে চাই। আমার পণ্য ও গ্রাহকদের জন্য কী বিবেচনা করা উচিত?',
+          'আমি Meta/Google অ্যাড, সোশ্যাল মিডিয়া বা SEO নিয়ে কাজ করতে চাই। কীভাবে পরিকল্পনা করা উচিত?',
         icon: 'shop',
       },
       {
-        id: 'booking-website',
-        title: 'অনলাইন বুকিং',
+        id: 'tech-products',
+        title: 'ওয়েব, অ্যাপ ও CRM',
         prompt:
-          'আমি অনলাইন বুকিং নিয়ে আলোচনা করতে চাই। অ্যাপয়েন্টমেন্ট বা রিজার্ভেশনের ক্ষেত্রে কী বিবেচনা করা উচিত?',
-        icon: 'calendar',
+          'আমার একটি ওয়েবসাইট, ই-কমার্স স্টোর, কাস্টম ওয়েব অ্যাপ বা CRM/ERP দরকার। শুরুতে কী কী ঠিক করা উচিত?',
+        icon: 'website',
       },
       {
-        id: 'custom-web-app',
-        title: 'কাস্টম ওয়েব অ্যাপ',
+        id: 'ai-automation',
+        title: 'এআই ও অটোমেশন',
         prompt:
-          'আমি একটি কাস্টম ওয়েব অ্যাপ নিয়ে আলোচনা করতে চাই। আমার ব্যবসার কাজের ধারা সম্পর্কে কী বিবেচনা করা উচিত?',
+          'আমি AI চ্যাটবট, সেলস এজেন্ট বা ওয়ার্কফ্লো অটোমেশন (n8n/Make) নিয়ে আলোচনা করতে চাই।',
         icon: 'layers',
       },
     ],
@@ -383,6 +386,9 @@ function Icon({
         <path d="M8 9.5a4 4 0 0 1 8 0" />
       </>
     ),
+    spark: (
+      <path d="m12 3 1.8 5.4L19 10l-5.2 1.6L12 17l-1.8-5.4L5 10l5.2-1.6L12 3Z" />
+    ),
     sun: (
       <>
         <circle cx="12" cy="12" r="4" />
@@ -442,6 +448,12 @@ export default function Home() {
   const [lightbox, setLightbox] = useState<MessageAttachment | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [theme, setTheme] = useState<Theme>('light');
+  const [showHandoffForm, setShowHandoffForm] = useState(false);
+  const [handoffSubmitted, setHandoffSubmitted] = useState(false);
+  const [handoffName, setHandoffName] = useState('');
+  const [handoffEmail, setHandoffEmail] = useState('');
+  const [handoffPhone, setHandoffPhone] = useState('');
+  const [handoffSaving, setHandoffSaving] = useState(false);
 
   const pendingMessageId = useRef<string | null>(null);
   const pendingAttachment = useRef<MessageAttachment | null>(null);
@@ -547,8 +559,7 @@ export default function Home() {
     return () => window.clearTimeout(timer);
   }, [copiedId]);
 
-  function toggleTheme() {
-    const next: Theme = theme === 'dark' ? 'light' : 'dark';
+  function applyTheme(next: Theme) {
     setTheme(next);
     document.documentElement.setAttribute('data-theme', next);
     try {
@@ -574,6 +585,11 @@ export default function Home() {
     setMessages([]);
     setInput('');
     setError(null);
+    setShowHandoffForm(false);
+    setHandoffSubmitted(false);
+    setHandoffName('');
+    setHandoffEmail('');
+    setHandoffPhone('');
     pendingMessageId.current = null;
     clearSelectedImage();
     setSidebarOpen(false);
@@ -809,6 +825,9 @@ export default function Home() {
           content: assistantMessage.content,
         },
       ]);
+      if (assistantMessage.handoff_suggested && !handoffSubmitted) {
+        setShowHandoffForm(true);
+      }
       setInput('');
     } catch (requestError) {
       setMessages((current) =>
@@ -822,6 +841,39 @@ export default function Home() {
     } finally {
       setSending(false);
       setSendStage('idle');
+    }
+  }
+
+  async function handleHandoffSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!conversationId || (!handoffEmail.trim() && !handoffPhone.trim())) {
+      return;
+    }
+    setHandoffSaving(true);
+    setError(null);
+    try {
+      const response = await fetch(
+        `${apiBaseUrl}/api/conversations/${conversationId}/handoff`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            reason: 'human_requested',
+            contact_name: handoffName.trim() || null,
+            contact_email: handoffEmail.trim() || null,
+            contact_phone: handoffPhone.trim() || null,
+          }),
+        },
+      );
+      if (!response.ok) {
+        throw new Error(copy.sendError);
+      }
+      setHandoffSubmitted(true);
+      setShowHandoffForm(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : copy.genericError);
+    } finally {
+      setHandoffSaving(false);
     }
   }
 
@@ -927,15 +979,26 @@ export default function Home() {
           <span className="topbar-title">{copy.brandName}</span>
 
           <div className="topbar-actions">
-          <button
-            aria-label={theme === 'dark' ? copy.switchToLight : copy.switchToDark}
-            className="icon-button"
-            onClick={toggleTheme}
-            title={theme === 'dark' ? copy.switchToLight : copy.switchToDark}
-            type="button"
-          >
-            <Icon name={theme === 'dark' ? 'sun' : 'moon'} />
-          </button>
+          <div aria-label="Color theme" className="theme-pill" role="group">
+            <button
+              aria-label={copy.switchToLight}
+              className={theme === 'light' ? 'is-active' : ''}
+              onClick={() => applyTheme('light')}
+              title={copy.switchToLight}
+              type="button"
+            >
+              <Icon name="sun" size={16} />
+            </button>
+            <button
+              aria-label={copy.switchToDark}
+              className={theme === 'dark' ? 'is-active' : ''}
+              onClick={() => applyTheme('dark')}
+              title={copy.switchToDark}
+              type="button"
+            >
+              <Icon name="moon" size={16} />
+            </button>
+          </div>
 
           <label className="language">
             <span className="sr-only">{copy.languageLabel}</span>
@@ -1072,6 +1135,107 @@ export default function Home() {
                     </div>
                   </div>
                 </article>
+              )}
+              {showHandoffForm && conversationId && !handoffSubmitted && (
+                <form
+                  onSubmit={handleHandoffSubmit}
+                  style={{
+                    padding: 16,
+                    borderRadius: 16,
+                    border: '1px solid var(--line-strong)',
+                    background: 'var(--surface)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 10,
+                  }}
+                >
+                  <strong style={{ fontSize: '0.92rem' }}>
+                    {interfaceLanguage === 'bn'
+                      ? 'আমাদের টিমের সাথে যোগাযোগের তথ্য দিন'
+                      : 'Share your contact details for our team'}
+                  </strong>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <input
+                      onChange={(e) => setHandoffName(e.target.value)}
+                      placeholder={interfaceLanguage === 'bn' ? 'আপনার নাম' : 'Your name'}
+                      style={{
+                        flex: 1,
+                        minWidth: 140,
+                        padding: '8px 12px',
+                        borderRadius: 10,
+                        border: '1px solid var(--line-strong)',
+                        background: 'var(--bg)',
+                      }}
+                      value={handoffName}
+                    />
+                    <input
+                      onChange={(e) => setHandoffEmail(e.target.value)}
+                      placeholder={interfaceLanguage === 'bn' ? 'ইমেইল' : 'Email address'}
+                      style={{
+                        flex: 1,
+                        minWidth: 160,
+                        padding: '8px 12px',
+                        borderRadius: 10,
+                        border: '1px solid var(--line-strong)',
+                        background: 'var(--bg)',
+                      }}
+                      type="email"
+                      value={handoffEmail}
+                    />
+                    <input
+                      onChange={(e) => setHandoffPhone(e.target.value)}
+                      placeholder={interfaceLanguage === 'bn' ? 'ফোন / WhatsApp' : 'Phone / WhatsApp'}
+                      style={{
+                        flex: 1,
+                        minWidth: 140,
+                        padding: '8px 12px',
+                        borderRadius: 10,
+                        border: '1px solid var(--line-strong)',
+                        background: 'var(--bg)',
+                      }}
+                      value={handoffPhone}
+                    />
+                  </div>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <button
+                      disabled={handoffSaving || (!handoffEmail.trim() && !handoffPhone.trim())}
+                      style={{
+                        padding: '8px 16px',
+                        borderRadius: 10,
+                        border: 0,
+                        background: 'var(--accent)',
+                        color: '#fff',
+                        fontWeight: 600,
+                      }}
+                      type="submit"
+                    >
+                      {handoffSaving
+                        ? '...'
+                        : interfaceLanguage === 'bn'
+                          ? 'রিকোয়েস্ট পাঠান'
+                          : 'Request Follow-up'}
+                    </button>
+                    <button
+                      onClick={() => setShowHandoffForm(false)}
+                      style={{
+                        padding: '8px 14px',
+                        borderRadius: 10,
+                        border: '1px solid var(--line-strong)',
+                        background: 'transparent',
+                      }}
+                      type="button"
+                    >
+                      {interfaceLanguage === 'bn' ? 'এখন নয়' : 'Dismiss'}
+                    </button>
+                  </div>
+                </form>
+              )}
+              {handoffSubmitted && (
+                <p className="error is-info" role="status">
+                  {interfaceLanguage === 'bn'
+                    ? 'ধন্যবাদ! আপনার যোগাযোগের তথ্য আমাদের টিমের কিউতে যুক্ত হয়েছে।'
+                    : 'Thanks! Your contact details have been logged for our team to follow up.'}
+                </p>
               )}
               <div ref={messagesEndRef} />
             </section>

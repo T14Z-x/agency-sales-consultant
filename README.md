@@ -1,6 +1,6 @@
 # Agency Sales Consultant
 
-An AI-powered sales consultant for website development agencies.
+An AI-powered consultative sales system for a multi-division creative, digital marketing, software, and AI agency.
 
 [![CI](https://github.com/t14z-x/agency-sales-consultant/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/t14z-x/agency-sales-consultant/actions/workflows/ci.yml)
 ![Python 3.14](https://img.shields.io/badge/Python-3.14-3776AB?logo=python&logoColor=white)
@@ -13,9 +13,13 @@ An AI-powered sales consultant for website development agencies.
 
 ## Local development snapshot
 
-This repository includes an in-progress foundation for the first vertical slice. See [`milestone.md`](milestone.md) for what is implemented, what remains incomplete, and the next steps. Conversation and message data persist in PostgreSQL, and the chat UI calls the API. A Gemini chat reply has been verified with synthetic data; continued use requires a local `LLM_API_KEY`.
+This repository includes a working local development prototype backed by PostgreSQL, FastAPI, Next.js, and Google Gemini. See [`milestone.md`](milestone.md) and [`docs/21-whats-new-today.md`](docs/21-whats-new-today.md) for verified progress, remaining work, and limitations. Continued LLM use requires a local `LLM_API_KEY`.
 
-The customer-facing chat uses a responsive dark consultation workspace with a language selector and service-interest prompts. The backend still produces request-processing traces, but the permanent flow canvas is not shown to visitors.
+**Implemented capabilities (development prototype):**
+- **Visitor Chat (`/`):** Light and dark themes, bilingual support (`Auto` / English / Bangla / Banglish), drag-and-drop/paste image sharing (`PNG`, `JPEG`, `WebP`, max 5 MB) with Gemini vision analysis, 4-division starter prompts (*Brand & Design*, *Growth & Marketing*, *Web, Apps & CRM*, *AI & Automation*), and an inline callback/handoff contact form.
+- **Sales Intelligence:** Automatic evidence-backed customer profile extraction, separate `Fit` / `Intent` / `Readiness` qualification, deterministic multi-service matching against **approved** services only, and grounded retrieval from **approved** customer-facing knowledge docs.
+- **Prompt Presets (`prompts/`):** Switchable tone presets (`human.md` / `classic.md` via `LLM_PROMPT_STYLE` in `.env`).
+- **Admin & Operator Console (`/admin`):** Role-based (`admin` / `operator`) console with Overview charts, Conversations & Uploaded Images viewer, Leads & Profiles fact review, Service Catalogue approval, Knowledge Base approval, Human Handoff queue, and Audit Log.
 
 ## Start here
 
@@ -72,9 +76,10 @@ python create_admin.py --email you@example.com --name "Your Name" --role admin
 
 Then open `http://localhost:3000/admin` and sign in with that account. The
 bootstrap command updates an existing account with the same email, so it can
-also be used to reset that account's password. The current dashboard scope is
-Phase A; see [`docs/19-admin-dashboard-plan.md`](docs/19-admin-dashboard-plan.md)
-for features that remain planned.
+also be used to reset that account's password. The dashboard currently includes
+Overview, Conversations & Images, Leads & Profiles, Service Catalogue, Knowledge
+Base, Handoffs, and Audit Log; see [`docs/19-admin-dashboard-plan.md`](docs/19-admin-dashboard-plan.md)
+for remaining planned features (live prompt editor, quote approvals, and user management).
 
 The project intentionally keeps the first milestone lean: no SaaS tenancy, no outbound WhatsApp/email integrations and no autonomous pricing logic.
 
@@ -145,6 +150,8 @@ These are proposed defaults, not immutable requirements. See the open decisions 
 | `docs/17-full-functionality-checklist.md` | Milestones and checklist for a complete embeddable sales consultant |
 | `docs/18-rebuild-guide.md` | Step-by-step guide to rebuild the current prototype from the starter documentation |
 | `docs/19-admin-dashboard-plan.md` | Phased implementation plan for the Admin & Operator Dashboard (`/admin`) |
+| `docs/20-sora-studio-expansion-plan.md` | Plan to expand the consultant across all 4 agency divisions |
+| `docs/21-whats-new-today.md` | Summary of today's updates (Service Catalogue, Profile Extraction, Multi-Division UI) in English and Bangla |
 | `docs/decisions/architecture-decisions.md` | Decisions, assumptions and unresolved questions |
 | `ai-instructions/*` | AI coding context and engineering rules |
 | `.github/skills/image-understanding/SKILL.md` | Copilot guidance for implementing and verifying image understanding |

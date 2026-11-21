@@ -45,7 +45,14 @@ export default function AdminConversationsPage() {
   );
 
   useEffect(() => {
-    void loadConversations('', language, onlyWithImages);
+    const initialQuery =
+      typeof window !== 'undefined'
+        ? new URLSearchParams(window.location.search).get('q') ?? ''
+        : '';
+    if (initialQuery) {
+      setSearch(initialQuery);
+    }
+    void loadConversations(initialQuery, language, onlyWithImages);
   }, [language, onlyWithImages, loadConversations]);
 
   function handleSearchSubmit(event: FormEvent<HTMLFormElement>) {
