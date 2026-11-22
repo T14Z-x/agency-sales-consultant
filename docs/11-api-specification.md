@@ -48,9 +48,16 @@ The local development API also provides:
 - `POST /api/conversations/{conversation_id}/attachments` (`multipart/form-data`, field `file`): validates PNG/JPEG/WebP magic bytes and a 5 MB limit, stores the image locally, and returns an `id` and `url` to reference via `attachment_id` on message submission (non-empty text is still required).
 - `GET /api/conversations/{conversation_id}/attachments/{attachment_id}`: serves the stored image with validated `Content-Type` and `X-Content-Type-Options: nosniff`.
 - **Automatic Live Website URL Audit on message submission:** when a prospect includes a public `http(s)://` or `www.` URL in `POST /api/conversations/{conversation_id}/messages`, `backend/app/url_audit.py` inspects at most one URL per turn (SSRF-checked, 5s timeout, 512 KB HTML cap), records a `url_audited` step in `processing_trace`, and injects the snapshot as untrusted external context.
-- `POST /api/conversations/{conversation_id}/handoff`: records a prospect-submitted callback/follow-up request (`contact_name`, `contact_email`, `contact_phone`, `reason`) in `handoff_requests` and rotates the visitor session cookie.
+- `POST /api/conversations/{conversation_id}/handoff`: requires explicit `follow_up_consent=true` and matching `policy_version`, records a `ConsentRecord` (`contact_follow_up`), saves the handoff request, and rotates the visitor session cookie.
+- `GET /api/privacy/policy`: returns the active `policy_version` (`privacy_policy_v1`).
+- `POST /api/conversations/{conversation_id}/consent`: records or withdraws consent (`chat_ai_processing`, `contact_follow_up`) idempotently.
+- `GET /api/conversations/{conversation_id}/export`: exports the owned visitor's conversation, messages, attachment metadata, and consent records as JSON (excluding internal prompts, lead notes, and secrets).
+- `POST /api/conversations/{conversation_id}/privacy-request`: handles `export` or conditional `delete` (immediate deletion when no active lead/handoff exists; otherwise creates an open `privacy_requests` review item).
 - **Rate limits & AI spending responses:** Public endpoints return `429 Too Many Requests` with `Retry-After` when rate limits are exceeded, and `503 Service Unavailable` with a safe user-facing message (preserving the visitor's message) when AI spending is paused, capped, or unconfigured.
-- **Admin AI Usage endpoints (`/api/admin/ai-usage/summary`, `PATCH /api/admin/ai-usage/settings`):** `operator`+`admin` can inspect daily/monthly requests, tokens, estimated spend, rate-limit rejections, and pricing status; `admin` only can toggle emergency AI pause, spending caps, and token pricing (audited).
+- **Admin AI Usage & Privacy endpoints:**
+  - `/api/admin/ai-usage/summary` & `PATCH /api/admin/ai-usage/settings`
+  - `DELETE /api/admin/leads/{lead_id}`, `DELETE /api/admin/conversations/{conversation_id}` (deletes associated lead PII + physical attachments while preserving `ai_usage_logs` without PII)
+  - `GET /api/admin/privacy-requests`, `PATCH /api/admin/privacy-requests/{id}`, `POST /api/admin/retention/run` (`dry_run` / execution, `admin` only, audited).
 
 Response:
 ```json

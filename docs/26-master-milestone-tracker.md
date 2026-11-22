@@ -18,7 +18,7 @@
 | **M1** | Foundation & Bilingual Multimodal Chat | `verified` (local prototype) | None |
 | **M2** | Multi-Division Sales Intelligence | `implemented` (needs service approvals + eval) | M1; owner approval of draft services in `/admin/services` |
 | **M3** | Knowledge, Handoffs & Admin Operations | `implemented` (partial — Phase B & remaining E `planned`) | M1, M2 |
-| **M4** | Security, Privacy & Pre-Launch Hardening | `in_progress` *(M4.1 verified; M4.2+ planned)* | M1–M3 |
+| **M4** | Security, Privacy & Pre-Launch Hardening | `implemented` *(M4.1–M4.3 locally verified; staging concurrency, Gemini pricing & provider terms remain)* | M1–M3 |
 | **M5** | Evaluation & Multilingual Quality Gate | `planned` | M2 (approved services), M3 (approved knowledge) |
 | **M6** | Production Deployment & Embeddable Widget | `planned` | **Blocked on M4 and M5** |
 
@@ -61,16 +61,17 @@
   - Add route-level tests for `/api/admin/leads*` and `/api/admin/overview`.
 
 ### M4 — Security, Privacy & Pre-Launch Hardening *(Critical Launch Gate)*
-- **Status:** `in_progress` (M4.1 Visitor Auth & M4.2 Rate Limiting/Spending Controls `verified`; M4.3 consent & data retention remain `planned`)
+- **Status:** `implemented` (M4.1, M4.2, and M4.3 locally verified; production prerequisites remain before launch)
 - **Requirements:** `FR-016`, `NFR-002`–`NFR-006`, `NFR-008`, `docs/12-security-privacy.md`
 - **Dependencies:** M1–M3
 - **Completed:**
   - **M4.1 — Visitor Conversation Authentication (`verified`):** Migration `010_create_visitor_sessions.sql`, `backend/app/visitor_auth.py`, `HttpOnly` `SameSite=lax` `visitor_session` cookie with SHA-256 DB hashing, strict ownership checks, uniform `404` non-disclosure, origin allowlist checks without wildcard `*`, explicit revocation, atomic session rotation, and `credentials: 'include'` in `frontend/app/page.tsx` (`test_visitor_auth.py` passes).
-  - **M4.2 — Rate Limiting & AI Spending Controls (`verified`):** Migration `011_create_rate_limits_and_ai_usage.sql`, `backend/app/rate_limit.py` (atomic PostgreSQL counters, `429 Retry-After`, trusted proxy `X-Forwarded-For` handling), `backend/app/usage_controls.py` (serialized budget guard, `ai_usage_logs` reservations & lease recovery, fail-closed token pricing validation, emergency AI pause, per-message & per-session call caps), `llm_adapter.py` usage tracking across extraction/reply/vision/repair, `/api/admin/ai-usage/*` + `/admin/usage` UI, and frontend `429`/`503` handling (`test_rate_limit_and_usage.py` + `62` passing backend tests + `next lint` & `next build` pass).
-- **Remaining Acceptance Criteria:**
-  - **M4.3 (`ISS-04`, pending):** Privacy notice, `consent_records` persistence, visitor data export/deletion workflows, and automated retention/orphan-upload cleanup.
+  - **M4.2 — Rate Limiting & AI Spending Controls (`verified`):** Migration `011_create_rate_limits_and_ai_usage.sql`, `backend/app/rate_limit.py` (atomic PostgreSQL counters, `429 Retry-After`, trusted proxy `X-Forwarded-For` handling), `backend/app/usage_controls.py` (serialized budget guard, `ai_usage_logs` reservations & lease recovery, fail-closed token pricing validation, emergency AI pause, per-message & per-session call caps), `llm_adapter.py` usage tracking across extraction/reply/vision/repair, `/api/admin/ai-usage/*` + `/admin/usage` UI, and frontend `429`/`503` handling (`test_rate_limit_and_usage.py` passes).
+  - **M4.3 — Consent, Privacy Notice & Data Retention (`verified`):** Migration `012_create_consent_and_privacy.sql`, `backend/app/retention.py`, English/Bangla AI & Privacy notice, explicit follow-up consent on handoff, visitor JSON export, conditional self-service deletion, complete admin conversation/lead deletion, `/admin/privacy` UI, and dry-run/executable retention cleanup (`test_privacy_and_retention.py` + `66` passing backend tests + `next lint` & `next build` pass).
+- **Remaining Production Prerequisites:**
   - **M4.2 production prerequisites:** Configure verified Gemini token pricing (`LLM_INPUT_COST_PER_1M_TOKENS`, `LLM_OUTPUT_COST_PER_1M_TOKENS`) and complete PostgreSQL staging concurrency validation for `ai_budget_guard` row locking.
   - Provider data-processing terms reviewed and approved before sending real prospect data.
+  - Policy decision on automated scheduler vs manual `/admin/privacy` retention runs and retention windows for leads/audit logs.
 
 ### M5 — Evaluation & Multilingual Quality Gate
 - **Status:** `planned`
@@ -101,7 +102,7 @@ All items below are **tracked for future work** (not implemented during document
 | **ISS-01** | Duplicate routes in `backend/app/admin_routes.py` (`/knowledge/{doc_id}*` and `/handoffs*` defined twice) | **M3** (`resolved` / `verified`) | Removed misplaced duplicate block (`test_no_duplicate_api_routes_registered` + knowledge/handoff regression tests pass) |
 | **ISS-02** | Visitor conversation endpoint authentication (currently UUID-only access on `/api/conversations/{id}*`) | **M4.1** (`resolved` / `verified`) | `010_create_visitor_sessions.sql`, `visitor_auth.py`, `test_visitor_auth.py` (54 backend tests + frontend lint/build pass) |
 | **ISS-03** | Rate limiting, token caps, and model spending controls | **M4.2** (`resolved` / `verified`) | `011_create_rate_limits_and_ai_usage.sql`, `rate_limit.py`, `usage_controls.py`, `/admin/usage`, `test_rate_limit_and_usage.py` (62 backend tests + frontend lint/build pass) |
-| **ISS-04** | Consent persistence (`consent_records`), privacy notice, and data retention/deletion automation | **M4** | `FR-016`, `NFR-004` |
+| **ISS-04** | Consent persistence (`consent_records`), privacy notice, and data retention/deletion automation | **M4.3** (`resolved` / `verified`) | `012_create_consent_and_privacy.sql`, `retention.py`, `/admin/privacy`, `test_privacy_and_retention.py` (66 backend tests + frontend lint/build pass) |
 | **ISS-05** | Commercial proposal & quotation approval workflow (`proposal_drafts` table + `/admin/proposals`) | **M3** (Phase E) | `ADR-003`, `docs/19` |
 | **ISS-06** | Admin live prompt/tone management (`app_settings` + `/admin/prompts`) | **M3** (Phase B) | `docs/19` |
 | **ISS-07** | Admin user management UI (`/admin/users` + `/api/admin/users`) | **M3** (Phase E) | `docs/19` |

@@ -257,6 +257,15 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
             <NavIcon name="spark" />
             <span>AI Usage</span>
           </Link>
+          <Link
+            className={`admin-nav-link${
+              pathname.startsWith('/admin/privacy') ? ' active' : ''
+            }`}
+            href="/admin/privacy"
+          >
+            <NavIcon name="shield" />
+            <span>Privacy &amp; Retention</span>
+          </Link>
           {user.role === 'admin' && (
             <Link
               className={`admin-nav-link${

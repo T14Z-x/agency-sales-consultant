@@ -264,6 +264,27 @@ export type AIUsageSummaryResponse = {
   settings: AIUsageSettings;
 };
 
+export type PrivacyRequestItem = {
+  id: string;
+  conversation_id: string | null;
+  request_type: string;
+  status: 'open' | 'completed' | 'rejected';
+  contact_email: string | null;
+  notes: string | null;
+  handled_by: string | null;
+  created_at: string;
+  completed_at: string | null;
+};
+
+export type RetentionRunResponse = {
+  dry_run: boolean;
+  orphan_uploads_deleted: number;
+  expired_visitor_sessions_deleted: number;
+  expired_admin_sessions_deleted: number;
+  inactive_conversations_deleted: number;
+  storage_errors: string[];
+};
+
 export class AdminApiError extends Error {
   status: number;
 

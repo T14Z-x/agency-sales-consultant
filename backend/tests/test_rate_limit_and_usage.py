@@ -168,14 +168,24 @@ def test_rate_limits_across_endpoints_and_retry_after(m42_env, monkeypatch):
         assert (
             client.post(
                 f"/api/conversations/{conv_id}/handoff",
-                json={"reason": "human_requested", "contact_email": "a@b.com"},
+                json={
+                    "reason": "human_requested",
+                    "contact_email": "a@b.com",
+                    "follow_up_consent": True,
+                    "policy_version": "privacy_policy_v1",
+                },
             ).status_code
             == 200
         )
         assert (
             client.post(
                 f"/api/conversations/{conv_id}/handoff",
-                json={"reason": "human_requested", "contact_email": "a@b.com"},
+                json={
+                    "reason": "human_requested",
+                    "contact_email": "a@b.com",
+                    "follow_up_consent": True,
+                    "policy_version": "privacy_policy_v1",
+                },
             ).status_code
             == 429
         )
@@ -362,7 +372,12 @@ def test_spending_protection_caps_missing_pricing_pause_failure_and_lease_recove
         assert (
             visitor.post(
                 f"/api/conversations/{c2}/handoff",
-                json={"reason": "human_requested", "contact_email": "ok@example.com"},
+                json={
+                    "reason": "human_requested",
+                    "contact_email": "ok@example.com",
+                    "follow_up_consent": True,
+                    "policy_version": "privacy_policy_v1",
+                },
             ).status_code
             == 200
         )

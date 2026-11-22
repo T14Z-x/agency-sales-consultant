@@ -33,6 +33,13 @@ The agency serves international prospects. Determine applicable privacy and elec
 
 Record consent/notice versions and purposes. Marketing consent must not be assumed from starting a support or sales conversation. Provide a clear opt-out where applicable.
 
+### Implemented Consent, Deletion & Retention Controls (`M4.3`)
+- **AI & Privacy Notice:** The visitor chat UI (`/`) displays an upfront AI disclosure (English and Bangla) explaining Google Gemini processing, stored data, and how to export or delete data under centralized `privacy_policy_v1`.
+- **Follow-up Consent:** `POST /api/conversations/{id}/handoff` enforces `follow_up_consent=true` and matching `policy_version`, persisting an auditable `ConsentRecord` (`contact_follow_up`). Withdrawal creates a new `withdrawn` record rather than deleting history.
+- **Export & Conditional Deletion:** Visitors can export their own conversation (`GET /api/conversations/{id}/export`) and request deletion (`POST /api/conversations/{id}/privacy-request`). Conversations without active leads or open/in-progress handoffs are deleted immediately; active sales inquiries create a `privacy_requests` ticket for `admin` review.
+- **Retention Cleanup (`backend/app/retention.py`):** Supports `dry_run` and execution modes for: unlinked uploads (`>24h`), expired/revoked visitor & admin sessions (`>30d`), and inactive conversations (`>180d`) without active leads, active handoffs, or open privacy requests. `AIUsageLog`, `AuditLog`, `Lead`s, and `RateLimitEvent`s are not auto-deleted without further policy approval. Because no background scheduler is installed, cleanup is executed manually by an `admin` via `/admin/privacy` (`POST /api/admin/retention/run`).
+- **Backup Limitation:** Database backups retain deleted records until the backup snapshot expires on its rotation schedule.
+
 ## AI-specific threats
 
 - Prompt injection in user messages and documents.

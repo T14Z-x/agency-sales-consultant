@@ -250,7 +250,12 @@ def test_session_rotation_invalidates_old_token_and_preserves_ownership(visitor_
         # Handoff submission automatically rotates visitor session token
         handoff_res = client.post(
             f"/api/conversations/{conv_id}/handoff",
-            json={"reason": "human_requested", "contact_email": "lead@example.com"},
+            json={
+                "reason": "human_requested",
+                "contact_email": "lead@example.com",
+                "follow_up_consent": True,
+                "policy_version": "privacy_policy_v1",
+            },
         )
         assert handoff_res.status_code == 200
         new_token = client.cookies.get(VISITOR_SESSION_COOKIE_NAME)
@@ -388,12 +393,22 @@ def test_explicit_rotation_concurrent_rotation_failure_and_handoff_retry(visitor
         # Sequential handoff retries preserve ownership and do not duplicate open handoffs
         h1 = client.post(
             f"/api/conversations/{conv_id}/handoff",
-            json={"reason": "human_requested", "contact_email": "lead@example.com"},
+            json={
+                "reason": "human_requested",
+                "contact_email": "lead@example.com",
+                "follow_up_consent": True,
+                "policy_version": "privacy_policy_v1",
+            },
         )
         assert h1.status_code == 200
         h2 = client.post(
             f"/api/conversations/{conv_id}/handoff",
-            json={"reason": "human_requested", "contact_phone": "+8801700000000"},
+            json={
+                "reason": "human_requested",
+                "contact_phone": "+8801700000000",
+                "follow_up_consent": True,
+                "policy_version": "privacy_policy_v1",
+            },
         )
         assert h2.status_code == 200
         assert h1.json()["id"] == h2.json()["id"]

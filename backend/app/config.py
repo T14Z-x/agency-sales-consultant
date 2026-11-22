@@ -54,6 +54,12 @@ class Settings(BaseSettings):
     ai_max_output_tokens_extract: int = 500
     ai_reservation_lease_seconds: int = 120
 
+    # Privacy, consent & data retention (M4.3)
+    privacy_policy_version: str = "privacy_policy_v1"
+    retention_orphan_upload_hours: int = 24
+    retention_expired_session_days: int = 30
+    retention_inactive_conversation_days: int = 180
+
     model_config = SettingsConfigDict(
         env_file=Path(__file__).resolve().parents[2] / ".env",
         env_file_encoding="utf-8",

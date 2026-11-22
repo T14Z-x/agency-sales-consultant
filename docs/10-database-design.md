@@ -122,6 +122,8 @@ Record subject, purpose, channel, state, source, timestamp, policy version and w
 - **`app_settings` (`011`):** `key` PK, `value`, `updated_by`, `updated_at` (stores `ai_budget_guard`, `ai_spending_paused`, spend caps, and token pricing overrides).
 - **`rate_limit_counters` & `rate_limit_events` (`011`):** Atomic fixed-window buckets and rejection event log.
 - **`ai_usage_logs` (`011`):** Per-provider-call reservation and completion log (`operation`, `provider`, `model`, `status`, `input_tokens`, `output_tokens`, `total_tokens`, `reserved_cost_usd`, `estimated_cost_usd`, `latency_ms`, `lease_expires_at`, `error_code`, `created_at`, `completed_at`).
+- **`consent_records` (`012`):** `id`, `visitor_session_id`, `conversation_id`, `lead_id`, `purpose` (`chat_ai_processing`, `contact_follow_up`), `state` (`granted`, `withdrawn`), `policy_version`, `source` (`chat_ui`, `handoff_form`, `api`), `created_at`.
+- **`privacy_requests` (`012`):** `id`, `conversation_id`, `visitor_session_id`, `request_type` (`export`, `delete`), `status` (`open`, `completed`, `rejected`), `contact_email`, `notes`, `handled_by`, `created_at`, `completed_at`.
 
 ## Relationships
 

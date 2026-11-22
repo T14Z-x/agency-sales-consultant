@@ -51,6 +51,8 @@ class HandoffCreateRequest(BaseModel):
     contact_email: str | None = Field(default=None, max_length=255)
     contact_phone: str | None = Field(default=None, max_length=64)
     notes: str | None = Field(default=None, max_length=2000)
+    follow_up_consent: bool = False
+    policy_version: str = Field(default="privacy_policy_v1", min_length=1, max_length=32)
 
 
 class HandoffCreateResponse(BaseModel):
@@ -59,6 +61,34 @@ class HandoffCreateResponse(BaseModel):
     reason: str
     status: str
     created_at: datetime
+
+
+class ConsentUpdateRequest(BaseModel):
+    purpose: Literal["chat_ai_processing", "contact_follow_up"]
+    state: Literal["granted", "withdrawn"]
+    policy_version: str = Field(min_length=1, max_length=32)
+    source: Literal["chat_ui", "handoff_form", "api"] = "chat_ui"
+
+
+class ConsentRecordResponse(BaseModel):
+    id: str
+    purpose: str
+    state: str
+    policy_version: str
+    source: str
+    created_at: datetime
+
+
+class PrivacyRequestCreate(BaseModel):
+    request_type: Literal["export", "delete"]
+    contact_email: str | None = Field(default=None, max_length=255)
+
+
+class PrivacyRequestResponse(BaseModel):
+    outcome: Literal["deleted_immediately", "review_requested", "export_ready"]
+    message: str
+    request_id: str | None = None
+    status: str | None = None
 
 
 class ConversationCreateRequest(BaseModel):

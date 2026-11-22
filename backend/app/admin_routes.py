@@ -36,6 +36,7 @@ from app.models import (
     LeadNote as LeadNoteRecord,
     Message as MessageRecord,
     MessageAttachment as MessageAttachmentRecord,
+    PrivacyRequest as PrivacyRequestRecord,
     ProfileFact as ProfileFactRecord,
     RateLimitEvent,
     ServiceCatalog as ServiceCatalogRecord,
@@ -44,6 +45,12 @@ from app.rate_limit import (
     cleanup_expired_rate_limit_counters,
     enforce_rate_limit,
     get_client_ip,
+)
+from app.retention import (
+    delete_conversation_and_related,
+    delete_lead_and_related,
+    run_retention_cleanup,
+    unlink_storage_keys,
 )
 from app.sales_intelligence import recompute_lead_intelligence
 from app.storage import StorageError, delete_image
@@ -648,35 +655,28 @@ def delete_admin_conversation(
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
 
-    attachments = list(
-        db.scalars(
-            select(MessageAttachmentRecord).where(
-                MessageAttachmentRecord.conversation_id == conversation_id
-            )
-        ).all()
+    deleted_attachments, storage_keys = delete_conversation_and_related(
+        db,
+        conversation,
+        delete_lead=True,
     )
-    storage_keys = [att.storage_key for att in attachments]
-
-    for att in attachments:
-        db.delete(att)
-    db.delete(conversation)
     record_audit_event(
         db,
         actor_user_id=current_admin.id,
         action="conversation.delete",
         entity_type="conversation",
         entity_id=conversation_id,
-        metadata={"deleted_attachments": len(storage_keys)},
+        metadata={"deleted_attachments": deleted_attachments, "deleted_lead": True},
     )
     db.commit()
 
-    for key in storage_keys:
-        try:
-            delete_image(key)
-        except StorageError:
-            pass
-
-    return {"status": "deleted", "conversation_id": conversation_id}
+    failed_files = unlink_storage_keys(storage_keys)
+    return {
+        "status": "deleted",
+        "conversation_id": conversation_id,
+        "deleted_attachments": deleted_attachments,
+        "storage_errors": failed_files,
+    }
 
 
 @router.get("/audit-logs", response_model=AuditLogListResponse)
@@ -1674,3 +1674,174 @@ def update_ai_usage_settings(
     )
     db.commit()
     return _serialize_ai_usage_settings(db)
+
+
+class PrivacyRequestItem(BaseModel):
+    id: str
+    conversation_id: str | None
+    request_type: str
+    status: str
+    contact_email: str | None
+    notes: str | None
+    handled_by: str | None
+    created_at: datetime
+    completed_at: datetime | None
+
+
+class PrivacyRequestUpdateRequest(BaseModel):
+    status: Literal["completed", "rejected"]
+    notes: str | None = Field(default=None, max_length=1000)
+
+
+class RetentionRunRequest(BaseModel):
+    dry_run: bool = True
+
+
+class RetentionRunResponse(BaseModel):
+    dry_run: bool
+    orphan_uploads_deleted: int
+    expired_visitor_sessions_deleted: int
+    expired_admin_sessions_deleted: int
+    inactive_conversations_deleted: int
+    storage_errors: list[str]
+
+
+@router.delete("/leads/{lead_id}")
+def delete_admin_lead(
+    lead_id: str,
+    _: None = Depends(require_origin_check),
+    current_admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    lead = db.get(LeadRecord, lead_id)
+    if lead is None:
+        raise HTTPException(status_code=404, detail="Lead not found")
+
+    delete_lead_and_related(db, lead)
+    record_audit_event(
+        db,
+        actor_user_id=current_admin.id,
+        action="lead.delete",
+        entity_type="lead",
+        entity_id=lead_id,
+    )
+    db.commit()
+    return {"deleted": True, "id": lead_id}
+
+
+@router.get("/privacy-requests", response_model=list[PrivacyRequestItem])
+def list_privacy_requests(
+    status: Literal["open", "completed", "rejected"] | None = None,
+    _: AdminUser = Depends(require_operator),
+    db: Session = Depends(get_db),
+):
+    stmt = select(PrivacyRequestRecord).order_by(PrivacyRequestRecord.created_at.desc())
+    if status is not None:
+        stmt = stmt.where(PrivacyRequestRecord.status == status)
+    rows = list(db.scalars(stmt).all())
+    return [
+        PrivacyRequestItem(
+            id=r.id,
+            conversation_id=r.conversation_id,
+            request_type=r.request_type,
+            status=r.status,
+            contact_email=r.contact_email,
+            notes=r.notes,
+            handled_by=r.handled_by,
+            created_at=r.created_at,
+            completed_at=r.completed_at,
+        )
+        for r in rows
+    ]
+
+
+@router.patch("/privacy-requests/{request_id}", response_model=PrivacyRequestItem)
+def resolve_privacy_request(
+    request_id: str,
+    payload: PrivacyRequestUpdateRequest,
+    _: None = Depends(require_origin_check),
+    current_admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    req_row = db.get(PrivacyRequestRecord, request_id)
+    if req_row is None:
+        raise HTTPException(status_code=404, detail="Privacy request not found")
+
+    storage_keys: list[str] = []
+    if (
+        payload.status == "completed"
+        and req_row.status != "completed"
+        and req_row.request_type == "delete"
+        and req_row.conversation_id is not None
+    ):
+        conv = db.get(ConversationRecord, req_row.conversation_id)
+        if conv is not None:
+            _, storage_keys = delete_conversation_and_related(
+                db, conv, delete_lead=True
+            )
+
+    now = datetime.now(timezone.utc)
+    req_row.status = payload.status
+    req_row.handled_by = current_admin.id
+    req_row.completed_at = now
+    if payload.notes is not None:
+        req_row.notes = payload.notes.strip() or None
+
+    record_audit_event(
+        db,
+        actor_user_id=current_admin.id,
+        action=f"privacy_request.{payload.status}",
+        entity_type="privacy_request",
+        entity_id=req_row.id,
+        metadata={"request_type": req_row.request_type},
+    )
+    db.commit()
+    db.refresh(req_row)
+    if storage_keys:
+        unlink_storage_keys(storage_keys)
+
+    return PrivacyRequestItem(
+        id=req_row.id,
+        conversation_id=req_row.conversation_id,
+        request_type=req_row.request_type,
+        status=req_row.status,
+        contact_email=req_row.contact_email,
+        notes=req_row.notes,
+        handled_by=req_row.handled_by,
+        created_at=req_row.created_at,
+        completed_at=req_row.completed_at,
+    )
+
+
+@router.post("/retention/run", response_model=RetentionRunResponse)
+def run_admin_retention_cleanup(
+    payload: RetentionRunRequest,
+    _: None = Depends(require_origin_check),
+    current_admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    summary = run_retention_cleanup(db, dry_run=payload.dry_run)
+    record_audit_event(
+        db,
+        actor_user_id=current_admin.id,
+        action="retention.run",
+        entity_type="retention",
+        entity_id="policy",
+        metadata={
+            "dry_run": summary.dry_run,
+            "orphan_uploads_deleted": summary.orphan_uploads_deleted,
+            "expired_visitor_sessions_deleted": summary.expired_visitor_sessions_deleted,
+            "expired_admin_sessions_deleted": summary.expired_admin_sessions_deleted,
+            "inactive_conversations_deleted": summary.inactive_conversations_deleted,
+            "storage_error_count": len(summary.storage_errors),
+        },
+    )
+    db.commit()
+    return RetentionRunResponse(
+        dry_run=summary.dry_run,
+        orphan_uploads_deleted=summary.orphan_uploads_deleted,
+        expired_visitor_sessions_deleted=summary.expired_visitor_sessions_deleted,
+        expired_admin_sessions_deleted=summary.expired_admin_sessions_deleted,
+        inactive_conversations_deleted=summary.inactive_conversations_deleted,
+        storage_errors=summary.storage_errors,
+    )

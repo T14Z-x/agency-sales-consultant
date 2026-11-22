@@ -41,13 +41,25 @@ from app.sales_intelligence import (
     retrieve_approved_knowledge,
     upsert_lead_and_merge_facts,
 )
-from app.models import Conversation as ConversationRecord
-from app.models import Lead as LeadRecord
-from app.models import Message as MessageRecord
-from app.models import MessageAttachment as MessageAttachmentRecord
+from app.models import (
+    ConsentRecord as ConsentRecordModel,
+    Conversation as ConversationRecord,
+    Lead as LeadRecord,
+    Message as MessageRecord,
+    MessageAttachment as MessageAttachmentRecord,
+    PrivacyRequest as PrivacyRequestModel,
+    VisitorSession as VisitorSessionRecord,
+)
+from app.retention import (
+    conversation_has_active_sales_record,
+    delete_conversation_and_related,
+    unlink_storage_keys,
+)
 from app.schemas import (
     AttachmentSummary,
     AttachmentUploadResponse,
+    ConsentRecordResponse,
+    ConsentUpdateRequest,
     Conversation,
     ConversationCreateRequest,
     HandoffCreateRequest,
@@ -55,6 +67,8 @@ from app.schemas import (
     Message,
     MessageCreateRequest,
     MessageResponse,
+    PrivacyRequestCreate,
+    PrivacyRequestResponse,
     ProcessingStep,
 )
 from app.storage import (
@@ -77,7 +91,6 @@ from app.visitor_auth import (
     revoke_visitor_session,
     rotate_visitor_session,
 )
-from app.models import VisitorSession as VisitorSessionRecord
 
 logger = logging.getLogger(__name__)
 MAX_CONTEXT_MESSAGES = 12
@@ -946,6 +959,49 @@ def send_message(
     )
 
 
+def _record_consent_idempotent(
+    db: Session,
+    *,
+    visitor_session_id: str | None,
+    conversation_id: str | None,
+    lead_id: str | None,
+    purpose: Literal["chat_ai_processing", "contact_follow_up"],
+    state: Literal["granted", "withdrawn"],
+    policy_version: str,
+    source: Literal["chat_ui", "handoff_form", "api"],
+) -> ConsentRecordModel:
+    latest = db.scalar(
+        select(ConsentRecordModel)
+        .where(
+            ConsentRecordModel.conversation_id == conversation_id,
+            ConsentRecordModel.purpose == purpose,
+            ConsentRecordModel.policy_version == policy_version,
+        )
+        .order_by(ConsentRecordModel.created_at.desc())
+    )
+    if latest is not None and latest.state == state:
+        return latest
+
+    record = ConsentRecordModel(
+        id=uuid.uuid4().hex,
+        visitor_session_id=visitor_session_id,
+        conversation_id=conversation_id,
+        lead_id=lead_id,
+        purpose=purpose,
+        state=state,
+        policy_version=policy_version,
+        source=source,
+        created_at=datetime.now(timezone.utc),
+    )
+    db.add(record)
+    return record
+
+
+@app.get("/api/privacy/policy")
+def get_privacy_policy():
+    return {"policy_version": settings.privacy_policy_version}
+
+
 @app.post(
     "/api/conversations/{conversation_id}/handoff",
     response_model=HandoffCreateResponse,
@@ -977,6 +1033,17 @@ def request_handoff(
         window_seconds=settings.rl_handoff_window_seconds,
     )
 
+    if not payload.follow_up_consent:
+        raise HTTPException(
+            status_code=422,
+            detail="Explicit follow-up consent is required before submitting contact details.",
+        )
+    if payload.policy_version != settings.privacy_policy_version:
+        raise HTTPException(
+            status_code=422,
+            detail="Invalid or outdated privacy policy version.",
+        )
+
     lead = db.scalar(
         select(LeadRecord).where(LeadRecord.conversation_id == conversation_id)
     )
@@ -990,6 +1057,16 @@ def request_handoff(
         contact_phone=payload.contact_phone,
         notes=payload.notes,
     )
+    _record_consent_idempotent(
+        db,
+        visitor_session_id=visitor_session.id,
+        conversation_id=conversation_id,
+        lead_id=lead.id if lead is not None else None,
+        purpose="contact_follow_up",
+        state="granted",
+        policy_version=payload.policy_version,
+        source="handoff_form",
+    )
     # Rotate visitor session token upon PII/contact elevation while preserving ownership.
     rotate_visitor_session(db, response, visitor_session)
     db.commit()
@@ -1000,4 +1077,222 @@ def request_handoff(
         reason=handoff.reason,
         status=handoff.status,
         created_at=handoff.created_at,
+    )
+
+
+@app.post(
+    "/api/conversations/{conversation_id}/consent",
+    response_model=ConsentRecordResponse,
+)
+def record_conversation_consent(
+    request: Request,
+    conversation_id: str,
+    payload: ConsentUpdateRequest,
+    _: None = Depends(require_visitor_origin_check),
+    visitor_session: VisitorSessionRecord = Depends(require_visitor_session),
+    db: Session = Depends(get_db),
+):
+    require_owned_conversation(conversation_id, visitor_session, db)
+    enforce_rate_limit(
+        db,
+        endpoint="consent_update",
+        scope_type="session",
+        scope_id=visitor_session.id,
+        limit=settings.rl_session_auth_limit,
+        window_seconds=settings.rl_session_auth_window_seconds,
+    )
+    if payload.policy_version != settings.privacy_policy_version:
+        raise HTTPException(
+            status_code=422,
+            detail="Invalid or outdated privacy policy version.",
+        )
+    lead = db.scalar(
+        select(LeadRecord).where(LeadRecord.conversation_id == conversation_id)
+    )
+    record = _record_consent_idempotent(
+        db,
+        visitor_session_id=visitor_session.id,
+        conversation_id=conversation_id,
+        lead_id=lead.id if lead is not None else None,
+        purpose=payload.purpose,
+        state=payload.state,
+        policy_version=payload.policy_version,
+        source=payload.source,
+    )
+    db.commit()
+    db.refresh(record)
+    return ConsentRecordResponse(
+        id=record.id,
+        purpose=record.purpose,
+        state=record.state,
+        policy_version=record.policy_version,
+        source=record.source,
+        created_at=record.created_at,
+    )
+
+
+@app.get("/api/conversations/{conversation_id}/export")
+def export_visitor_conversation(
+    conversation_id: str,
+    visitor_session: VisitorSessionRecord = Depends(require_visitor_session),
+    db: Session = Depends(get_db),
+):
+    require_owned_conversation(conversation_id, visitor_session, db)
+    conversation = db.execute(
+        select(ConversationRecord)
+        .options(
+            selectinload(ConversationRecord.messages).selectinload(
+                MessageRecord.attachment
+            )
+        )
+        .where(ConversationRecord.id == conversation_id)
+    ).scalar_one_or_none()
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+
+    consents = list(
+        db.scalars(
+            select(ConsentRecordModel)
+            .where(ConsentRecordModel.conversation_id == conversation_id)
+            .order_by(ConsentRecordModel.created_at.asc())
+        ).all()
+    )
+    return {
+        "policy_version": settings.privacy_policy_version,
+        "exported_at": datetime.now(timezone.utc).isoformat(),
+        "conversation": {
+            "id": conversation.id,
+            "title": conversation.title,
+            "status": conversation.status,
+            "preferred_language": conversation.preferred_language,
+            "created_at": conversation.created_at.isoformat(),
+        },
+        "messages": [
+            {
+                "id": msg.id,
+                "role": msg.role,
+                "content": msg.content,
+                "created_at": msg.created_at.isoformat(),
+                "attachment": (
+                    {
+                        "id": msg.attachment.id,
+                        "original_filename": msg.attachment.original_filename,
+                        "mime_type": msg.attachment.mime_type,
+                        "size_bytes": msg.attachment.size_bytes,
+                    }
+                    if msg.attachment is not None
+                    else None
+                ),
+            }
+            for msg in conversation.messages
+        ],
+        "consent_records": [
+            {
+                "id": c.id,
+                "purpose": c.purpose,
+                "state": c.state,
+                "policy_version": c.policy_version,
+                "source": c.source,
+                "created_at": c.created_at.isoformat(),
+            }
+            for c in consents
+        ],
+    }
+
+
+@app.post(
+    "/api/conversations/{conversation_id}/privacy-request",
+    response_model=PrivacyRequestResponse,
+)
+def submit_visitor_privacy_request(
+    request: Request,
+    conversation_id: str,
+    payload: PrivacyRequestCreate,
+    response: Response,
+    _: None = Depends(require_visitor_origin_check),
+    visitor_session: VisitorSessionRecord = Depends(require_visitor_session),
+    db: Session = Depends(get_db),
+):
+    conversation = require_owned_conversation(conversation_id, visitor_session, db)
+    enforce_rate_limit(
+        db,
+        endpoint="privacy_request",
+        scope_type="session",
+        scope_id=visitor_session.id,
+        limit=settings.rl_handoff_session_limit,
+        window_seconds=settings.rl_handoff_window_seconds,
+    )
+    enforce_rate_limit(
+        db,
+        endpoint="privacy_request",
+        scope_type="ip",
+        scope_id=get_client_ip(request),
+        limit=settings.rl_handoff_ip_limit,
+        window_seconds=settings.rl_handoff_window_seconds,
+    )
+
+    if payload.request_type == "export":
+        return PrivacyRequestResponse(
+            outcome="export_ready",
+            message="Your conversation export is available immediately.",
+            status="completed",
+        )
+
+    if conversation_has_active_sales_record(db, conversation_id):
+        existing = db.scalar(
+            select(PrivacyRequestModel).where(
+                PrivacyRequestModel.conversation_id == conversation_id,
+                PrivacyRequestModel.request_type == "delete",
+                PrivacyRequestModel.status == "open",
+            )
+        )
+        if existing is not None:
+            return PrivacyRequestResponse(
+                outcome="review_requested",
+                request_id=existing.id,
+                status=existing.status,
+                message="A deletion review request is already open for this conversation.",
+            )
+
+        req_row = PrivacyRequestModel(
+            id=uuid.uuid4().hex,
+            conversation_id=conversation_id,
+            visitor_session_id=visitor_session.id,
+            request_type="delete",
+            status="open",
+            contact_email=payload.contact_email.strip() if payload.contact_email else None,
+            created_at=datetime.now(timezone.utc),
+        )
+        db.add(req_row)
+        db.commit()
+        return PrivacyRequestResponse(
+            outcome="review_requested",
+            request_id=req_row.id,
+            status=req_row.status,
+            message=(
+                "Your deletion request has been submitted for team review because this "
+                "conversation is linked to an active inquiry or follow-up."
+            ),
+        )
+
+    # Self-service deletion: no active lead or handoff blocks deletion.
+    _, storage_keys = delete_conversation_and_related(db, conversation, delete_lead=True)
+    remaining_convs = int(
+        db.scalar(
+            select(func.count(ConversationRecord.id)).where(
+                ConversationRecord.visitor_session_id == visitor_session.id,
+                ConversationRecord.id != conversation_id,
+            )
+        )
+        or 0
+    )
+    if remaining_convs == 0:
+        revoke_visitor_session(db, visitor_session, response)
+    db.commit()
+    unlink_storage_keys(storage_keys)
+
+    return PrivacyRequestResponse(
+        outcome="deleted_immediately",
+        status="completed",
+        message="Your conversation and associated files have been permanently deleted.",
     )

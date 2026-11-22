@@ -593,7 +593,12 @@ export default function Home() {
   const [handoffName, setHandoffName] = useState('');
   const [handoffEmail, setHandoffEmail] = useState('');
   const [handoffPhone, setHandoffPhone] = useState('');
+  const [handoffConsent, setHandoffConsent] = useState(false);
   const [handoffSaving, setHandoffSaving] = useState(false);
+  const [policyVersion, setPolicyVersion] = useState('privacy_policy_v1');
+  const [showPrivacyModal, setShowPrivacyModal] = useState(false);
+  const [privacyNoticeMsg, setPrivacyNoticeMsg] = useState<string | null>(null);
+  const [privacyBusy, setPrivacyBusy] = useState(false);
   const [recentChats, setRecentChats] = useState<RecentChat[]>([]);
   const [loadingChatId, setLoadingChatId] = useState<string | null>(null);
 
@@ -702,6 +707,14 @@ export default function Home() {
     } catch {
       // Ignore storage errors in private browsing.
     }
+    void fetch(`${apiBaseUrl}/api/privacy/policy`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { policy_version?: string } | null) => {
+        if (data?.policy_version) {
+          setPolicyVersion(data.policy_version);
+        }
+      })
+      .catch(() => undefined);
   }, []);
 
   function saveRecentChat(id: string, titleText: string) {
@@ -870,6 +883,8 @@ export default function Home() {
     setHandoffName('');
     setHandoffEmail('');
     setHandoffPhone('');
+    setHandoffConsent(false);
+    setPrivacyNoticeMsg(null);
     pendingMessageId.current = null;
     clearSelectedImage();
     setSidebarOpen(false);
@@ -1158,7 +1173,11 @@ export default function Home() {
 
   async function handleHandoffSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!conversationId || (!handoffEmail.trim() && !handoffPhone.trim())) {
+    if (
+      !conversationId ||
+      !handoffConsent ||
+      (!handoffEmail.trim() && !handoffPhone.trim())
+    ) {
       return;
     }
     setHandoffSaving(true);
@@ -1175,6 +1194,8 @@ export default function Home() {
             contact_name: handoffName.trim() || null,
             contact_email: handoffEmail.trim() || null,
             contact_phone: handoffPhone.trim() || null,
+            follow_up_consent: handoffConsent,
+            policy_version: policyVersion,
           }),
         },
       );
@@ -1187,6 +1208,91 @@ export default function Home() {
       setError(err instanceof Error ? err.message : copy.genericError);
     } finally {
       setHandoffSaving(false);
+    }
+  }
+
+  async function handleExportChat() {
+    if (!conversationId || privacyBusy) return;
+    setPrivacyBusy(true);
+    setError(null);
+    try {
+      const res = await fetch(
+        `${apiBaseUrl}/api/conversations/${conversationId}/export`,
+        { credentials: 'include' },
+      );
+      if (!res.ok) {
+        throw new Error(
+          res.status === 401 || res.status === 404
+            ? interfaceLanguage === 'bn'
+              ? 'সেশনের মেয়াদ শেষ হয়েছে।'
+              : 'Session expired or conversation unavailable.'
+            : copy.genericError,
+        );
+      }
+      const data = await res.json();
+      const blob = new Blob([JSON.stringify(data, null, 2)], {
+        type: 'application/json',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `consultation-${conversationId}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : copy.genericError);
+    } finally {
+      setPrivacyBusy(false);
+    }
+  }
+
+  async function handleDeleteMyData() {
+    if (!conversationId || privacyBusy) return;
+    setPrivacyBusy(true);
+    setError(null);
+    setPrivacyNoticeMsg(null);
+    try {
+      const res = await fetch(
+        `${apiBaseUrl}/api/conversations/${conversationId}/privacy-request`,
+        {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ request_type: 'delete' }),
+        },
+      );
+      if (!res.ok) {
+        throw new Error(copy.genericError);
+      }
+      const payload: { outcome?: string; message?: string } = await res.json();
+      if (payload.outcome === 'deleted_immediately') {
+        const deletedId = conversationId;
+        setRecentChats((current) => {
+          const next = current.filter((item) => item.id !== deletedId);
+          try {
+            localStorage.setItem(RECENT_CHATS_STORAGE_KEY, JSON.stringify(next));
+          } catch {
+            // Ignore
+          }
+          return next;
+        });
+        startNewChat();
+        setPrivacyNoticeMsg(
+          interfaceLanguage === 'bn'
+            ? 'আপনার কথোপকথন ও সংশ্লিষ্ট ফাইলগুলো মুছে ফেলা হয়েছে।'
+            : payload.message ?? 'Your conversation and associated files have been deleted.',
+        );
+      } else {
+        setPrivacyNoticeMsg(
+          interfaceLanguage === 'bn'
+            ? 'আপনার ডেটা মুছে ফেলার অনুরোধ আমাদের টিমের পর্যালোচনার জন্য জমা হয়েছে।'
+            : payload.message ?? 'Your deletion request has been submitted for team review.',
+        );
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : copy.genericError);
+    } finally {
+      setPrivacyBusy(false);
     }
   }
 
@@ -1280,6 +1386,26 @@ export default function Home() {
             <Icon name="calendar" size={16} />
             <span>{copy.talkToTeam}</span>
           </button>
+          {conversationId && (
+            <div className="sidebar-privacy-actions">
+              <button
+                className="sidebar-mini-btn"
+                disabled={privacyBusy}
+                onClick={() => void handleExportChat()}
+                type="button"
+              >
+                {interfaceLanguage === 'bn' ? 'এক্সপোর্ট' : 'Export chat'}
+              </button>
+              <button
+                className="sidebar-mini-btn danger"
+                disabled={privacyBusy}
+                onClick={() => void handleDeleteMyData()}
+                type="button"
+              >
+                {interfaceLanguage === 'bn' ? 'ডেটা মুছুন' : 'Delete data'}
+              </button>
+            </div>
+          )}
         </div>
       </aside>
 
@@ -1399,6 +1525,26 @@ export default function Home() {
                   <span>{copy.dropZoneBody}</span>
                 </span>
               </button>
+
+              <div className="privacy-banner">
+                <span>
+                  {interfaceLanguage === 'bn'
+                    ? 'আপনি একজন AI সেলস কনসালট্যান্টের সাথে কথা বলছেন। বার্তা ও ছবি Google Gemini দ্বারা প্রক্রিয়া করা হয়।'
+                    : 'You are chatting with an AI sales consultant. Messages & images are processed by Google Gemini.'}
+                </span>
+                <button
+                  className="privacy-link"
+                  onClick={() => setShowPrivacyModal(true)}
+                  type="button"
+                >
+                  {interfaceLanguage === 'bn' ? 'গোপনীয়তা নীতি' : 'Privacy Notice'}
+                </button>
+              </div>
+              {privacyNoticeMsg && (
+                <p className="error is-info" role="status" style={{ marginTop: 12 }}>
+                  {privacyNoticeMsg}
+                </p>
+              )}
             </section>
           ) : (
             <section aria-label={copy.conversations} className="thread">
@@ -1509,10 +1655,26 @@ export default function Home() {
                       value={handoffPhone}
                     />
                   </div>
+                  <label className="handoff-consent">
+                    <input
+                      checked={handoffConsent}
+                      onChange={(e) => setHandoffConsent(e.target.checked)}
+                      type="checkbox"
+                    />
+                    <span>
+                      {interfaceLanguage === 'bn'
+                        ? 'এই অনুসন্ধানের বিষয়ে ফলো-আপ করার জন্য এজেন্সি আমার যোগাযোগের তথ্য সংরক্ষণ করতে পারবে—এতে আমি সম্মত।'
+                        : 'I agree to the agency storing my contact details to follow up on this inquiry.'}
+                    </span>
+                  </label>
                   <div className="handoff-actions">
                     <button
                       className="handoff-submit"
-                      disabled={handoffSaving || (!handoffEmail.trim() && !handoffPhone.trim())}
+                      disabled={
+                        handoffSaving ||
+                        !handoffConsent ||
+                        (!handoffEmail.trim() && !handoffPhone.trim())
+                      }
                       type="submit"
                     >
                       {handoffSaving
@@ -1631,9 +1793,66 @@ export default function Home() {
           <p className="hint">
             {selectedImage && !input.trim()
               ? copy.composerHintImage
-              : copy.composerHint}
+              : copy.composerHint}{' '}
+            ·{' '}
+            <button
+              className="privacy-link"
+              onClick={() => setShowPrivacyModal(true)}
+              type="button"
+            >
+              {interfaceLanguage === 'bn' ? 'গোপনীয়তা নীতি' : 'Privacy'}
+            </button>
           </p>
         </footer>
+
+        {showPrivacyModal && (
+          <div
+            aria-modal="true"
+            className="privacy-modal-backdrop"
+            onClick={() => setShowPrivacyModal(false)}
+            role="dialog"
+          >
+            <div className="privacy-modal" onClick={(e) => e.stopPropagation()}>
+              <div className="privacy-modal-header">
+                <h2>
+                  {interfaceLanguage === 'bn'
+                    ? 'AI ও গোপনীয়তা বিজ্ঞপ্তি'
+                    : 'AI & Privacy Notice'}
+                </h2>
+                <button
+                  aria-label="Close"
+                  className="icon-button small"
+                  onClick={() => setShowPrivacyModal(false)}
+                  type="button"
+                >
+                  <Icon name="close" size={16} />
+                </button>
+              </div>
+              <ul>
+                {interfaceLanguage === 'bn' ? (
+                  <>
+                    <li>আপনি আমাদের এজেন্সির একটি AI সেলস কনসালট্যান্টের সাথে কথা বলছেন, সরাসরি মানুষের সাথে নয়।</li>
+                    <li>আপনার বার্তা ও আপলোড করা ছবি উত্তর তৈরির জন্য Google Gemini-তে পাঠানো হয়।</li>
+                    <li>কথোপকথন চালিয়ে যেতে আপনার বার্তা, ছবি এবং একটি HttpOnly সেশন কুকি সংরক্ষণ করা হয়।</li>
+                    <li>ফলো-আপের জন্য যোগাযোগের তথ্য কেবল আপনার স্পষ্ট সম্মতি নিয়েই নেওয়া হয়।</li>
+                    <li>সাইডবারের Export বা Delete বোতাম থেকে আপনি চ্যাট ডাউনলোড বা ডেটা মুছে ফেলার অনুরোধ করতে পারেন (ডাটাবেস ব্যাকআপ নির্ধারিত মেয়াদ শেষে স্বয়ংক্রিয়ভাবে মেয়াদোত্তীর্ণ হয়)।</li>
+                  </>
+                ) : (
+                  <>
+                    <li>You are communicating with an AI sales consultant, not a human employee.</li>
+                    <li>Messages and uploaded images are processed by Google Gemini to understand your needs and draft replies.</li>
+                    <li>We store conversation messages, uploaded images, and an HttpOnly visitor session cookie to maintain continuity.</li>
+                    <li>Contact details for team follow-up are collected only when you submit them with explicit consent.</li>
+                    <li>You can export your conversation or request data deletion at any time from the sidebar (note: database backups expire on their scheduled rotation).</li>
+                  </>
+                )}
+              </ul>
+              <small style={{ color: 'var(--faint)' }}>
+                Policy version: {policyVersion}
+              </small>
+            </div>
+          </div>
+        )}
 
         {dragActive && (
           <div aria-hidden="true" className="drop-overlay">

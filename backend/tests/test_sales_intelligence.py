@@ -482,6 +482,8 @@ def test_knowledge_base_grounding_and_handoff_workflow(intel_env, monkeypatch):
             "contact_name": "Rahim Uddin",
             "contact_email": "rahim@example.com",
             "contact_phone": "+8801700000000",
+            "follow_up_consent": True,
+            "policy_version": "privacy_policy_v1",
         },
     )
     assert submitted.status_code == 200

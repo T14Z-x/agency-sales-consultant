@@ -67,10 +67,10 @@ Status key: `[x]` reported complete, `[~]` implemented but validation remains, `
 **Requirements:** FR-016, NFR-001–NFR-008; security production-readiness gate
 
 - [ ] Review the model provider's data terms and approve the privacy basis before sending real prospect data.
-- [ ] Publish an appropriate privacy notice; define consent, retention, export, correction and deletion workflows.
-- [ ] Add secure conversation-session access so possession of a conversation ID alone does not grant unauthorized access.
-- [ ] Add operator authentication, role authorization and audit logging.
-- [ ] Add API rate limits, abuse protection, request/token limits and model-spend controls.
+- [x] Publish an AI & Privacy notice in English/Bangla; implement `consent_records`, visitor JSON export, conditional self-service deletion, admin lead/conversation deletion, and idempotent retention cleanup (`M4.3`, `test_privacy_and_retention.py`).
+- [x] Add secure conversation-session access (`HttpOnly` `visitor_session` cookies, SHA-256 DB hashing, uniform `404` ownership, atomic rotation) (`M4.1`, `test_visitor_auth.py`).
+- [x] Add operator authentication, role authorization and audit logging (`test_admin.py`).
+- [x] Add API rate limits, abuse protection, request/token limits and model-spend controls (`M4.2`, `test_rate_limit_and_usage.py`; PostgreSQL staging concurrency load check & verified Gemini pricing still required before production).
 - [ ] Configure production secrets outside source control and keep provider credentials exclusively on the backend.
 - [ ] Enforce HTTPS and configure production origins, cookies and security headers appropriately.
 - [ ] Add operational metrics, correlation IDs, alerting and safe logs that avoid unnecessary transcript or personal-data exposure.
