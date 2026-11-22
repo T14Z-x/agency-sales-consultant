@@ -33,6 +33,7 @@ from app.models import (
 )
 from app.retention import run_retention_cleanup
 from app.storage import StorageError
+from app.usage_controls import complete_ai_usage, reserve_ai_budget
 
 VALID_PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
 
@@ -221,9 +222,31 @@ def test_conditional_visitor_deletion_admin_deletion_and_partial_storage_failure
     privacy_env, monkeypatch
 ):
     SessionLocal, upload_dir = privacy_env
+
+    def fake_generate_reply_with_image(*args, usage_tracker=None, **kwargs):
+        if usage_tracker is not None:
+            usage_id, pricing = reserve_ai_budget(
+                usage_tracker.db,
+                conversation_id=usage_tracker.conversation_id,
+                visitor_session_id=usage_tracker.visitor_session_id,
+                operation="vision_reply",
+                estimated_input_tokens=50,
+                max_output_tokens=100,
+            )
+            complete_ai_usage(
+                usage_tracker.db,
+                usage_id,
+                pricing=pricing,
+                input_tokens=50,
+                output_tokens=20,
+                total_tokens=70,
+                latency_ms=10,
+            )
+        return ("Nice layout!", "Clean SaaS hero")
+
     monkeypatch.setattr(
         "app.main.generate_reply_with_image",
-        lambda *a, **kw: ("Nice layout!", "Clean SaaS hero"),
+        fake_generate_reply_with_image,
     )
 
     # 1) Eligible self-service deletion (no active lead/handoff) deletes conversation, files, and early discovery lead
