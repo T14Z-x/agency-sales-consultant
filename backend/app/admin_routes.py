@@ -7,7 +7,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -15,6 +15,7 @@ from app.admin_auth import (
     clear_session_cookie,
     create_admin_session,
     get_current_admin_session,
+    hash_password,
     record_audit_event,
     require_admin,
     require_operator,
@@ -94,6 +95,8 @@ class AdminUserResponse(BaseModel):
     email: str
     full_name: str
     role: Literal["admin", "operator"]
+    is_active: bool = True
+    must_change_password: bool = False
     last_login_at: datetime | None = None
 
 
@@ -373,6 +376,8 @@ def _serialize_user(user: AdminUser) -> AdminUserResponse:
         email=user.email,
         full_name=user.full_name,
         role=role,
+        is_active=user.is_active,
+        must_change_password=user.must_change_password,
         last_login_at=user.last_login_at,
     )
 
@@ -2465,3 +2470,381 @@ def rollback_prompt_version_endpoint(
         ) from err
     db.refresh(target)
     return _serialize_prompt_version(target)
+
+
+# ---------------------------------------------------------------------------
+# Admin User Management (ISS-07 Phase 1)
+# ---------------------------------------------------------------------------
+
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+class AdminUserListItem(BaseModel):
+    id: str
+    email: str
+    full_name: str
+    role: Literal["admin", "operator"]
+    is_active: bool
+    must_change_password: bool
+    created_at: datetime
+    last_login_at: datetime | None = None
+    active_session_count: int = 0
+
+
+class AdminUserCreateRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=255)
+    full_name: str = Field(min_length=1, max_length=255)
+    role: Literal["admin", "operator"] = "operator"
+    temporary_password: str = Field(min_length=10, max_length=128)
+
+
+class AdminUserUpdateRequest(BaseModel):
+    full_name: str | None = Field(default=None, min_length=1, max_length=255)
+    role: Literal["admin", "operator"] | None = None
+    is_active: bool | None = None
+
+
+class AdminPasswordResetRequest(BaseModel):
+    temporary_password: str = Field(min_length=10, max_length=128)
+
+
+class AdminChangePasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=10, max_length=128)
+
+
+class AdminSessionRevokeResponse(BaseModel):
+    user_id: str
+    revoked_sessions: int
+
+
+def _normalize_admin_email(raw_email: str) -> str:
+    email = raw_email.strip().lower()
+    if not email or len(email) > 255 or not _EMAIL_RE.match(email):
+        raise HTTPException(status_code=422, detail="Invalid email address format.")
+    return email
+
+
+def _acquire_admin_user_lock(db: Session) -> None:
+    bind = db.get_bind()
+    if bind is None:
+        return
+    if bind.dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtext('admin_user_mutation_lock'))"))
+    elif bind.dialect.name == "sqlite" and not db.in_transaction():
+        db.execute(text("BEGIN IMMEDIATE"))
+
+
+def _revoke_user_sessions(
+    db: Session,
+    *,
+    user_id: str,
+    now: datetime,
+    exclude_session_id: str | None = None,
+) -> int:
+    stmt = (
+        update(AdminSession)
+        .where(
+            AdminSession.user_id == user_id,
+            AdminSession.revoked_at.is_(None),
+        )
+        .values(revoked_at=now)
+    )
+    if exclude_session_id is not None:
+        stmt = stmt.where(AdminSession.id != exclude_session_id)
+    result = db.execute(stmt)
+    return int(result.rowcount or 0)
+
+
+def _serialize_admin_user_item(db: Session, user: AdminUser) -> AdminUserListItem:
+    now = datetime.now(timezone.utc)
+    active_sessions = int(
+        db.scalar(
+            select(func.count(AdminSession.id)).where(
+                AdminSession.user_id == user.id,
+                AdminSession.revoked_at.is_(None),
+                AdminSession.expires_at > now,
+            )
+        )
+        or 0
+    )
+    role: Literal["admin", "operator"] = "admin" if user.role == "admin" else "operator"
+    return AdminUserListItem(
+        id=user.id,
+        email=user.email,
+        full_name=user.full_name,
+        role=role,
+        is_active=user.is_active,
+        must_change_password=user.must_change_password,
+        created_at=user.created_at,
+        last_login_at=user.last_login_at,
+        active_session_count=active_sessions,
+    )
+
+
+@router.post("/auth/change-password", response_model=AdminUserResponse)
+def change_own_password(
+    payload: AdminChangePasswordRequest,
+    _: None = Depends(require_origin_check),
+    session_record: AdminSession = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+):
+    user = session_record.user
+    if not verify_password(user.password_hash, payload.current_password):
+        raise HTTPException(status_code=401, detail="Current password is incorrect.")
+    if payload.current_password == payload.new_password:
+        raise HTTPException(
+            status_code=422,
+            detail="New password must differ from current password.",
+        )
+
+    now = datetime.now(timezone.utc)
+    user.password_hash = hash_password(payload.new_password)
+    user.must_change_password = False
+    revoked_other = _revoke_user_sessions(
+        db,
+        user_id=user.id,
+        now=now,
+        exclude_session_id=session_record.id,
+    )
+    record_audit_event(
+        db,
+        actor_user_id=user.id,
+        action="auth.password_changed",
+        entity_type="admin_user",
+        entity_id=user.id,
+        metadata={"revoked_other_sessions": revoked_other},
+    )
+    db.commit()
+    db.refresh(user)
+    return _serialize_user(user)
+
+
+@router.get("/users", response_model=list[AdminUserListItem])
+def list_admin_users(
+    _: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    users = list(
+        db.scalars(select(AdminUser).order_by(AdminUser.created_at.asc())).all()
+    )
+    return [_serialize_admin_user_item(db, u) for u in users]
+
+
+@router.post("/users", response_model=AdminUserListItem, status_code=201)
+def create_admin_user(
+    payload: AdminUserCreateRequest,
+    _: None = Depends(require_origin_check),
+    current_admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    email = _normalize_admin_email(payload.email)
+    full_name = payload.full_name.strip()
+    if not full_name:
+        raise HTTPException(status_code=422, detail="Full name must not be empty.")
+
+    existing = db.scalar(select(AdminUser).where(AdminUser.email == email))
+    if existing is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="An account with this email already exists.",
+        )
+
+    now = datetime.now(timezone.utc)
+    user = AdminUser(
+        id=uuid.uuid4().hex,
+        email=email,
+        password_hash=hash_password(payload.temporary_password),
+        full_name=full_name,
+        role=payload.role,
+        is_active=True,
+        must_change_password=True,
+        created_at=now,
+    )
+    db.add(user)
+    record_audit_event(
+        db,
+        actor_user_id=current_admin.id,
+        action="user.created",
+        entity_type="admin_user",
+        entity_id=user.id,
+        metadata={"role": user.role, "must_change_password": True},
+    )
+    try:
+        db.commit()
+    except IntegrityError as err:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="An account with this email already exists.",
+        ) from err
+    db.refresh(user)
+    return _serialize_admin_user_item(db, user)
+
+
+@router.patch("/users/{user_id}", response_model=AdminUserListItem)
+def update_admin_user(
+    user_id: str,
+    payload: AdminUserUpdateRequest,
+    _: None = Depends(require_origin_check),
+    current_admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    _acquire_admin_user_lock(db)
+    target = db.scalar(
+        select(AdminUser).where(AdminUser.id == user_id).with_for_update()
+    )
+    if target is None:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    if target.id == current_admin.id:
+        if payload.is_active is False:
+            raise HTTPException(
+                status_code=409,
+                detail="You cannot deactivate your own account.",
+            )
+        if payload.role is not None and payload.role != "admin":
+            raise HTTPException(
+                status_code=409,
+                detail="You cannot demote your own admin role.",
+            )
+
+    will_lose_active_admin = (
+        target.role == "admin"
+        and target.is_active
+        and (
+            (payload.is_active is False)
+            or (payload.role is not None and payload.role != "admin")
+        )
+    )
+    if will_lose_active_admin:
+        active_admins = list(
+            db.scalars(
+                select(AdminUser)
+                .where(AdminUser.role == "admin", AdminUser.is_active.is_(True))
+                .with_for_update()
+            ).all()
+        )
+        if len(active_admins) <= 1:
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot deactivate or demote the last active admin.",
+            )
+
+    now = datetime.now(timezone.utc)
+    changes: dict[str, Any] = {}
+    revoke_sessions = False
+
+    if payload.full_name is not None:
+        cleaned_name = payload.full_name.strip()
+        if not cleaned_name:
+            raise HTTPException(status_code=422, detail="Full name must not be empty.")
+        if cleaned_name != target.full_name:
+            target.full_name = cleaned_name
+            changes["full_name"] = cleaned_name
+
+    if payload.role is not None and payload.role != target.role:
+        changes["previous_role"] = target.role
+        changes["role"] = payload.role
+        target.role = payload.role
+        revoke_sessions = True
+        record_audit_event(
+            db,
+            actor_user_id=current_admin.id,
+            action="user.role_changed",
+            entity_type="admin_user",
+            entity_id=target.id,
+            metadata={"previous_role": changes["previous_role"], "role": payload.role},
+        )
+
+    if payload.is_active is not None and payload.is_active != target.is_active:
+        target.is_active = payload.is_active
+        changes["is_active"] = payload.is_active
+        if not payload.is_active:
+            revoke_sessions = True
+        record_audit_event(
+            db,
+            actor_user_id=current_admin.id,
+            action="user.deactivated" if not payload.is_active else "user.activated",
+            entity_type="admin_user",
+            entity_id=target.id,
+            metadata={"is_active": payload.is_active},
+        )
+
+    revoked_count = 0
+    if revoke_sessions:
+        revoked_count = _revoke_user_sessions(db, user_id=target.id, now=now)
+
+    if "full_name" in changes:
+        record_audit_event(
+            db,
+            actor_user_id=current_admin.id,
+            action="user.updated",
+            entity_type="admin_user",
+            entity_id=target.id,
+            metadata={"full_name": changes["full_name"], "revoked_sessions": revoked_count},
+        )
+
+    db.commit()
+    db.refresh(target)
+    return _serialize_admin_user_item(db, target)
+
+
+@router.post("/users/{user_id}/reset-password", response_model=AdminUserListItem)
+def reset_admin_user_password(
+    user_id: str,
+    payload: AdminPasswordResetRequest,
+    _: None = Depends(require_origin_check),
+    current_admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    target = db.scalar(
+        select(AdminUser).where(AdminUser.id == user_id).with_for_update()
+    )
+    if target is None:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    now = datetime.now(timezone.utc)
+    target.password_hash = hash_password(payload.temporary_password)
+    target.must_change_password = True
+    revoked_count = _revoke_user_sessions(db, user_id=target.id, now=now)
+
+    record_audit_event(
+        db,
+        actor_user_id=current_admin.id,
+        action="user.password_reset",
+        entity_type="admin_user",
+        entity_id=target.id,
+        metadata={
+            "must_change_password": True,
+            "revoked_sessions": revoked_count,
+        },
+    )
+    db.commit()
+    db.refresh(target)
+    return _serialize_admin_user_item(db, target)
+
+
+@router.post("/users/{user_id}/revoke-sessions", response_model=AdminSessionRevokeResponse)
+def revoke_admin_user_sessions(
+    user_id: str,
+    _: None = Depends(require_origin_check),
+    current_admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    target = db.get(AdminUser, user_id)
+    if target is None:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    now = datetime.now(timezone.utc)
+    revoked_count = _revoke_user_sessions(db, user_id=target.id, now=now)
+    record_audit_event(
+        db,
+        actor_user_id=current_admin.id,
+        action="user.sessions_revoked",
+        entity_type="admin_user",
+        entity_id=target.id,
+        metadata={"revoked_sessions": revoked_count},
+    )
+    db.commit()
+    return AdminSessionRevokeResponse(user_id=target.id, revoked_sessions=revoked_count)
