@@ -8,6 +8,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.admin_auth import (
@@ -50,6 +51,7 @@ from app.prompts_manager import (
     MAX_DESCRIPTION_CHARS,
     PromptLifecycleError,
     build_prompt_preview,
+    get_prompt_runtime_status,
     publish_prompt_version,
     rollback_prompt_version,
     run_offline_prompt_tests,
@@ -1918,6 +1920,8 @@ class PromptVersionItem(BaseModel):
 class PromptOverviewResponse(BaseModel):
     active_style_key: str
     active_version_id: str | None = None
+    fallback_active: bool
+    fallback_reason: str | None = None
     protected_core_rules: str
     versions: list[PromptVersionItem]
 
@@ -2008,8 +2012,8 @@ def list_prompts(
     _: AdminUser = Depends(require_operator),
     db: Session = Depends(get_db),
 ):
+    fallback_active, fallback_reason, active_version_id = get_prompt_runtime_status(db)
     active_style_row = db.get(AppSetting, KEY_ACTIVE_PROMPT_STYLE)
-    active_version_row = db.get(AppSetting, KEY_ACTIVE_PROMPT_VERSION_ID)
     versions = list(
         db.scalars(
             select(PromptVersionRecord).order_by(
@@ -2021,14 +2025,12 @@ def list_prompts(
     return PromptOverviewResponse(
         active_style_key=(
             active_style_row.value
-            if active_style_row is not None and active_style_row.value
+            if not fallback_active and active_style_row is not None and active_style_row.value
             else settings.llm_prompt_style
         ),
-        active_version_id=(
-            active_version_row.value
-            if active_version_row is not None and active_version_row.value
-            else None
-        ),
+        active_version_id=None if fallback_active else active_version_id,
+        fallback_active=fallback_active,
+        fallback_reason=fallback_reason,
         protected_core_rules=CORE_SYSTEM_RULES,
         versions=[_serialize_prompt_version(v) for v in versions],
     )
@@ -2400,23 +2402,28 @@ def publish_prompt_version_endpoint(
             version_id=version_id,
             actor_user_id=current_admin.id,
         )
+        record_audit_event(
+            db,
+            actor_user_id=current_admin.id,
+            action="prompt.published",
+            entity_type="prompt_version",
+            entity_id=target.id,
+            metadata={
+                "style_key": target.style_key,
+                "version": target.version,
+                "previous_version_id": previous_version_id,
+            },
+        )
+        db.commit()
     except PromptLifecycleError as err:
         db.rollback()
         raise HTTPException(status_code=err.status_code, detail=err.detail) from err
-
-    record_audit_event(
-        db,
-        actor_user_id=current_admin.id,
-        action="prompt.published",
-        entity_type="prompt_version",
-        entity_id=target.id,
-        metadata={
-            "style_key": target.style_key,
-            "version": target.version,
-            "previous_version_id": previous_version_id,
-        },
-    )
-    db.commit()
+    except IntegrityError as err:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Concurrent prompt publish conflict. Please retry.",
+        ) from err
     db.refresh(target)
     return _serialize_prompt_version(target)
 
@@ -2434,22 +2441,27 @@ def rollback_prompt_version_endpoint(
             version_id=version_id,
             actor_user_id=current_admin.id,
         )
+        record_audit_event(
+            db,
+            actor_user_id=current_admin.id,
+            action="prompt.rolled_back",
+            entity_type="prompt_version",
+            entity_id=target.id,
+            metadata={
+                "style_key": target.style_key,
+                "version": target.version,
+                "previous_version_id": previous_version_id,
+            },
+        )
+        db.commit()
     except PromptLifecycleError as err:
         db.rollback()
         raise HTTPException(status_code=err.status_code, detail=err.detail) from err
-
-    record_audit_event(
-        db,
-        actor_user_id=current_admin.id,
-        action="prompt.rolled_back",
-        entity_type="prompt_version",
-        entity_id=target.id,
-        metadata={
-            "style_key": target.style_key,
-            "version": target.version,
-            "previous_version_id": previous_version_id,
-        },
-    )
-    db.commit()
+    except IntegrityError as err:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Concurrent prompt rollback conflict. Please retry.",
+        ) from err
     db.refresh(target)
     return _serialize_prompt_version(target)

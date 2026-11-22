@@ -1,12 +1,14 @@
 """Tests for ISS-06 Phase 2: Backend Prompt Management API, Lifecycle, & Live Resolution."""
 
 from concurrent.futures import ThreadPoolExecutor
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -467,3 +469,146 @@ def test_concurrent_publishing_leaves_single_published_and_consistent_pointer(
         assert style_ptr is not None and style_ptr.value == published[0].style_key
 
     engine.dispose()
+
+
+def test_first_publish_integrity_error_returns_409_and_rolls_back(
+    prompt_api_env, monkeypatch
+):
+    SessionLocal = prompt_api_env
+    with SessionLocal() as db:
+        db.add(
+            PromptVersion(
+                id="approved-first",
+                style_key="human",
+                version=1,
+                title="First approved",
+                tone_instruction="Warm tone.",
+                language_auto="Auto.",
+                language_en="EN.",
+                language_bn="BN.",
+                status="approved",
+                validation_passed=True,
+                test_passed=True,
+            )
+        )
+        db.commit()
+
+    def raise_integrity_error(*args, **kwargs):
+        raise IntegrityError("INSERT INTO app_settings", {}, Exception("duplicate key"))
+
+    monkeypatch.setattr("app.admin_routes.publish_prompt_version", raise_integrity_error)
+
+    with TestClient(app) as admin:
+        admin.post(
+            "/api/admin/auth/login",
+            json={"email": "admin@agency.local", "password": "SuperSecureAdmin123!"},
+        )
+        res = admin.post("/api/admin/prompts/versions/approved-first/publish")
+        assert res.status_code == 409
+        assert "conflict" in res.json()["detail"].lower()
+
+    with SessionLocal() as db:
+        row = db.get(PromptVersion, "approved-first")
+        assert row is not None
+        assert row.status == "approved"
+        assert db.get(AppSetting, KEY_ACTIVE_PROMPT_VERSION_ID) is None
+
+
+def test_fallback_logging_overview_visibility_and_core_rules_preserved(
+    prompt_api_env, monkeypatch, caplog
+):
+    SessionLocal = prompt_api_env
+    captured_instructions: list[str] = []
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.interactions = self
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def create(self, **kwargs):
+            captured_instructions.append(kwargs["system_instruction"])
+            return SimpleNamespace(
+                output_text='{"content":"Tell me about your website goals."}'
+            )
+
+    monkeypatch.setattr(llm_adapter.settings, "llm_provider", "google")
+    monkeypatch.setattr(llm_adapter.settings, "llm_api_key", "test-key")
+    monkeypatch.setattr(llm_adapter.settings, "llm_prompt_style", "human")
+    monkeypatch.setattr(llm_adapter.genai, "Client", FakeClient)
+
+    # 1) Unconfigured active prompt -> overview reports fallback_active=True
+    with TestClient(app) as op:
+        op.post(
+            "/api/admin/auth/login",
+            json={"email": "sales@agency.local", "password": "SuperSecureSales123!"},
+        )
+        ov1 = op.get("/api/admin/prompts")
+        assert ov1.status_code == 200
+        assert ov1.json()["fallback_active"] is True
+        assert "fallback" in (ov1.json()["fallback_reason"] or "").lower()
+
+    # 2) Invalid pointer (non-existent ID) logs warning without sensitive info, preserves CORE_SYSTEM_RULES
+    with SessionLocal() as db:
+        db.add(AppSetting(key=KEY_ACTIVE_PROMPT_VERSION_ID, value="missing-id-999"))
+        db.commit()
+
+    with caplog.at_level(logging.WARNING, logger="app.prompts_manager"):
+        with TestClient(app) as visitor:
+            conv_id = visitor.post("/api/conversations", json={}).json()["id"]
+            res = visitor.post(
+                f"/api/conversations/{conv_id}/messages",
+                json={"client_message_id": "fb-1", "content": "Need a website"},
+            )
+            assert res.status_code == 200
+            assert llm_adapter.CORE_SYSTEM_RULES.strip() in captured_instructions[-1]
+    assert any("missing-id-999" in rec.message for rec in caplog.records)
+
+    # 3) Database error in resolve_active_prompt logs warning and does not leak SQL trace to overview
+    class BrokenDB:
+        def get(self, *args, **kwargs):
+            raise OperationalError("SELECT 1", {}, Exception("sensitive-db-host:5432"))
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="app.prompts_manager"):
+        assert resolve_active_prompt(BrokenDB()) is None
+    assert any("OperationalError" in rec.message for rec in caplog.records)
+    assert all("sensitive-db-host" not in rec.message for rec in caplog.records)
+
+    # 4) Valid published prompt -> overview reports fallback_active=False
+    with SessionLocal() as db:
+        db.add(
+            PromptVersion(
+                id="pub-valid-1",
+                style_key="human",
+                version=1,
+                title="Published Human",
+                tone_instruction="Warm valid tone.",
+                language_auto="Auto.",
+                language_en="EN.",
+                language_bn="BN.",
+                status="approved",
+                validation_passed=True,
+                test_passed=True,
+            )
+        )
+        db.commit()
+
+    with TestClient(app) as admin:
+        admin.post(
+            "/api/admin/auth/login",
+            json={"email": "admin@agency.local", "password": "SuperSecureAdmin123!"},
+        )
+        assert (
+            admin.post("/api/admin/prompts/versions/pub-valid-1/publish").status_code
+            == 200
+        )
+        ov2 = admin.get("/api/admin/prompts")
+        assert ov2.status_code == 200
+        assert ov2.json()["fallback_active"] is False
+        assert ov2.json()["fallback_reason"] is None
+        assert ov2.json()["active_version_id"] == "pub-valid-1"

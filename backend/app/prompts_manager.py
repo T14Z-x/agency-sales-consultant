@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import logging
 import re
 from typing import Any, Literal
 
-from sqlalchemy import select
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
+
+logger = logging.getLogger(__name__)
 
 from app.config import settings
 from app.llm_adapter import (
@@ -271,6 +274,38 @@ def run_optional_live_prompt_test(
     return {"passed": bool(reply_text.strip()), "sample_reply": reply_text}
 
 
+def get_prompt_runtime_status(db: Session) -> tuple[bool, str | None, str | None]:
+    """Return (fallback_active, fallback_reason, active_version_id) safely."""
+    try:
+        setting_row = db.get(AppSetting, KEY_ACTIVE_PROMPT_VERSION_ID)
+        if setting_row is None or not setting_row.value.strip():
+            return (
+                True,
+                "No published database prompt is active; using file-based preset fallback.",
+                None,
+            )
+        version_id = setting_row.value.strip()
+        version = db.get(PromptVersion, version_id)
+        if (
+            version is None
+            or version.status != "published"
+            or not version.validation_passed
+            or not version.test_passed
+        ):
+            return (
+                True,
+                "Active database prompt pointer is missing or ineligible; using file-based fallback.",
+                version_id,
+            )
+        return False, None, version.id
+    except SQLAlchemyError:
+        return (
+            True,
+            "Database prompt status unavailable; using file-based fallback.",
+            None,
+        )
+
+
 def resolve_active_prompt(db: Session) -> tuple[str, dict[str, str]] | None:
     """Load the currently published DB prompt without process-level caching.
 
@@ -280,14 +315,23 @@ def resolve_active_prompt(db: Session) -> tuple[str, dict[str, str]] | None:
     try:
         setting_row = db.get(AppSetting, KEY_ACTIVE_PROMPT_VERSION_ID)
         if setting_row is None or not setting_row.value.strip():
+            logger.warning(
+                "Active DB prompt pointer is not configured; using file-based fallback."
+            )
             return None
-        version = db.get(PromptVersion, setting_row.value.strip())
+        version_id = setting_row.value.strip()
+        version = db.get(PromptVersion, version_id)
         if (
             version is None
             or version.status != "published"
             or not version.validation_passed
             or not version.test_passed
         ):
+            logger.warning(
+                "Active DB prompt pointer is ineligible (version_id=%s, status=%s); using file-based fallback.",
+                version_id,
+                version.status if version is not None else "missing",
+            )
             return None
         return (
             version.tone_instruction,
@@ -297,7 +341,11 @@ def resolve_active_prompt(db: Session) -> tuple[str, dict[str, str]] | None:
                 "bn": version.language_bn,
             },
         )
-    except SQLAlchemyError:
+    except SQLAlchemyError as error:
+        logger.warning(
+            "Database error resolving active prompt (%s); using file-based fallback.",
+            type(error).__name__,
+        )
         return None
 
 
@@ -325,12 +373,20 @@ def upsert_app_setting(
         row.updated_at = now
 
 
+def _acquire_prompt_publish_lock(db: Session) -> None:
+    """Serialize prompt publish/rollback transactions on PostgreSQL, including first publish."""
+    bind = db.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtext('prompt_publish_lock'))"))
+
+
 def publish_prompt_version(
     db: Session,
     *,
     version_id: str,
     actor_user_id: str,
 ) -> tuple[PromptVersion, str | None]:
+    _acquire_prompt_publish_lock(db)
     target = db.scalar(
         select(PromptVersion)
         .where(PromptVersion.id == version_id)
@@ -387,6 +443,14 @@ def publish_prompt_version(
         user_id=actor_user_id,
         now=now,
     )
+    try:
+        db.flush()
+    except IntegrityError as error:
+        db.rollback()
+        raise PromptLifecycleError(
+            409,
+            "Concurrent prompt publish conflict. Please retry.",
+        ) from error
     return target, previous_version_id
 
 
@@ -396,6 +460,7 @@ def rollback_prompt_version(
     version_id: str,
     actor_user_id: str,
 ) -> tuple[PromptVersion, str | None]:
+    _acquire_prompt_publish_lock(db)
     target = db.scalar(
         select(PromptVersion)
         .where(PromptVersion.id == version_id)
