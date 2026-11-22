@@ -98,6 +98,13 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
   const [theme, setTheme] = useState<'light' | 'dark'>('dark');
   const [quickSearch, setQuickSearch] = useState('');
 
+  // Mandatory temporary password change state
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [changingPassword, setChangingPassword] = useState(false);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
+
   useEffect(() => {
     const applied = document.documentElement.getAttribute('data-theme');
     setTheme(applied === 'light' ? 'light' : 'dark');
@@ -162,6 +169,42 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
     );
   }
 
+  async function handleMandatoryPasswordChange(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (changingPassword) return;
+    setPasswordError(null);
+    if (newPassword.length < 10) {
+      setPasswordError('New password must be at least 10 characters.');
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setPasswordError('New password and confirmation do not match.');
+      return;
+    }
+    setChangingPassword(true);
+    try {
+      const updated = await adminFetch<AdminUser>('/api/admin/auth/change-password', {
+        method: 'POST',
+        body: JSON.stringify({
+          current_password: currentPassword,
+          new_password: newPassword,
+        }),
+      });
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      setUser(updated);
+    } catch (err) {
+      setPasswordError(
+        err instanceof AdminApiError
+          ? err.message
+          : 'Could not update password. Please try again.',
+      );
+    } finally {
+      setChangingPassword(false);
+    }
+  }
+
   if (isLoginPage) {
     return <div className="admin-theme">{children}</div>;
   }
@@ -170,6 +213,99 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
     return (
       <div className="admin-theme admin-login-page">
         <p className="admin-empty">Checking admin session…</p>
+      </div>
+    );
+  }
+
+  if (user.must_change_password) {
+    return (
+      <div className="admin-theme admin-login-page">
+        <form
+          className="admin-login-card"
+          onSubmit={(e) => void handleMandatoryPasswordChange(e)}
+        >
+          <div className="admin-brand" style={{ paddingBottom: 4 }}>
+            <span aria-hidden="true" className="admin-brand-mark">
+              S
+            </span>
+            <span className="admin-brand-text">
+              <strong>Password Change Required</strong>
+              <small>{user.email}</small>
+            </span>
+          </div>
+
+          <p className="admin-muted">
+            Your account is using a temporary password. Choose a permanent password (minimum 10 characters) before accessing the Sales Console.
+          </p>
+
+          {passwordError && (
+            <div className="admin-banner error" role="alert">
+              <span>{passwordError}</span>
+            </div>
+          )}
+
+          <div className="admin-field">
+            <label htmlFor="mandatory-current-pw">Current Temporary Password</label>
+            <input
+              autoComplete="current-password"
+              className="admin-input"
+              disabled={changingPassword}
+              id="mandatory-current-pw"
+              onChange={(e) => setCurrentPassword(e.target.value)}
+              required
+              type="password"
+              value={currentPassword}
+            />
+          </div>
+
+          <div className="admin-field">
+            <label htmlFor="mandatory-new-pw">New Password</label>
+            <input
+              autoComplete="new-password"
+              className="admin-input"
+              disabled={changingPassword}
+              id="mandatory-new-pw"
+              minLength={10}
+              onChange={(e) => setNewPassword(e.target.value)}
+              required
+              type="password"
+              value={newPassword}
+            />
+          </div>
+
+          <div className="admin-field">
+            <label htmlFor="mandatory-confirm-pw">Confirm New Password</label>
+            <input
+              autoComplete="new-password"
+              className="admin-input"
+              disabled={changingPassword}
+              id="mandatory-confirm-pw"
+              minLength={10}
+              onChange={(e) => setConfirmNewPassword(e.target.value)}
+              required
+              type="password"
+              value={confirmNewPassword}
+            />
+          </div>
+
+          <div style={{ display: 'flex', gap: 10, justifyContent: 'space-between' }}>
+            <button
+              className="admin-btn"
+              disabled={changingPassword}
+              onClick={() => void handleLogout()}
+              type="button"
+            >
+              Sign out
+            </button>
+            <button
+              className="admin-btn primary"
+              disabled={changingPassword}
+              type="submit"
+            >
+              {changingPassword ? 'Updating…' : 'Update Password'}
+            </button>
+          </div>
+        </form>
       </div>
     );
   }
@@ -288,6 +424,17 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
             <NavIcon name="spark" />
             <span>Prompts &amp; Tone</span>
           </Link>
+          {user.role === 'admin' && (
+            <Link
+              className={`admin-nav-link${
+                pathname.startsWith('/admin/users') ? ' active' : ''
+              }`}
+              href="/admin/users"
+            >
+              <NavIcon name="users" />
+              <span>Users</span>
+            </Link>
+          )}
         </nav>
 
         <div className="admin-sidebar-footer">

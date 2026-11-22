@@ -8,7 +8,26 @@ export type AdminUser = {
   email: string;
   full_name: string;
   role: AdminRole;
+  is_active?: boolean;
+  must_change_password?: boolean;
   last_login_at: string | null;
+};
+
+export type AdminUserListItem = {
+  id: string;
+  email: string;
+  full_name: string;
+  role: AdminRole;
+  is_active: boolean;
+  must_change_password: boolean;
+  created_at: string;
+  last_login_at: string | null;
+  active_session_count: number;
+};
+
+export type AdminSessionRevokeResponse = {
+  user_id: string;
+  revoked_sessions: number;
 };
 
 export type AdminConversationSummary = {
@@ -349,10 +368,12 @@ export type PromptTestResponse = {
 
 export class AdminApiError extends Error {
   status: number;
+  code?: string;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, code?: string) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -371,13 +392,17 @@ export async function adminFetch<T>(
 
   if (!response.ok) {
     const body = (await response.json().catch(() => ({}))) as {
-      detail?: string | { message?: string };
+      detail?: string | { message?: string; code?: string };
     };
     const message =
       typeof body.detail === 'string'
         ? body.detail
         : body.detail?.message ?? `Request failed (${response.status})`;
-    throw new AdminApiError(response.status, message);
+    const code =
+      typeof body.detail === 'object' && body.detail !== null
+        ? body.detail.code
+        : undefined;
+    throw new AdminApiError(response.status, message, code);
   }
 
   return (await response.json()) as T;
