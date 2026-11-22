@@ -28,6 +28,7 @@ from app.models import (
     MessageAttachment,
     PrivacyRequest,
     ProfileFact,
+    StorageDeletionJob,
     VisitorSession,
 )
 from app.retention import run_retention_cleanup
@@ -346,10 +347,27 @@ def test_conditional_visitor_deletion_admin_deletion_and_partial_storage_failure
         )
         del_conv = admin_client.delete(f"/api/admin/conversations/{c3}")
         assert del_conv.status_code == 200
-        assert del_conv.json()["storage_errors"] == ["missing/path.png"]
+        assert del_conv.json()["pending_file_deletions"] == 1
+        assert "missing/path.png" not in del_conv.text
         with SessionLocal() as db:
             assert db.get(Conversation, c3) is None
             assert db.get(Lead, l3) is None
+            job = db.scalar(
+                select(StorageDeletionJob).where(
+                    StorageDeletionJob.storage_key == "missing/path.png"
+                )
+            )
+            assert job is not None
+            assert job.status == "pending"
+            assert job.attempt_count == 1
+            assert "disk busy" in (job.last_error or "")
+
+        # Subsequent retention run retries and completes the pending job
+        monkeypatch.undo()
+        retry_res = admin_client.post("/api/admin/retention/run", json={"dry_run": False})
+        assert retry_res.status_code == 200
+        assert retry_res.json()["storage_deletions_completed"] == 1
+        assert retry_res.json()["pending_storage_deletions"] == 0
 
 
 def test_retention_cleanup_rules_dry_run_and_idempotency(privacy_env):
@@ -489,3 +507,226 @@ def test_retention_cleanup_rules_dry_run_and_idempotency(privacy_env):
         assert second.expired_visitor_sessions_deleted == 0
         assert second.expired_admin_sessions_deleted == 0
         assert second.inactive_conversations_deleted == 0
+
+
+def test_ai_processing_consent_withdrawal_enforced_and_regrantable(
+    privacy_env, monkeypatch
+):
+    SessionLocal, _ = privacy_env
+    provider_calls = {"count": 0}
+
+    def fake_reply(*args, **kwargs):
+        provider_calls["count"] += 1
+        return "Sure, let's discuss your project."
+
+    monkeypatch.setattr("app.main.generate_reply", fake_reply)
+    monkeypatch.setattr(
+        "app.main.generate_reply_with_image",
+        lambda *a, **kw: (fake_reply(), "Image summary"),
+    )
+
+    with TestClient(app) as client:
+        conv_id = client.post("/api/conversations", json={}).json()["id"]
+        assert (
+            client.post(
+                f"/api/conversations/{conv_id}/messages",
+                json={"client_message_id": "ai-1", "content": "Hello"},
+            ).status_code
+            == 200
+        )
+        assert provider_calls["count"] == 1
+
+        # Withdraw chat_ai_processing consent
+        wd = client.post(
+            f"/api/conversations/{conv_id}/consent",
+            json={
+                "purpose": "chat_ai_processing",
+                "state": "withdrawn",
+                "policy_version": "privacy_policy_v1",
+                "source": "chat_ui",
+            },
+        )
+        assert wd.status_code == 200
+
+        # Subsequent text & image messages are blocked (403) without calling provider,
+        # while the visitor's messages are still persisted.
+        blocked = client.post(
+            f"/api/conversations/{conv_id}/messages",
+            json={"client_message_id": "ai-2", "content": "Are you still there?"},
+        )
+        assert blocked.status_code == 403
+        assert blocked.json()["detail"]["code"] == "ai_consent_withdrawn"
+        assert provider_calls["count"] == 1
+
+        att_id = client.post(
+            f"/api/conversations/{conv_id}/attachments",
+            files={"file": ("shot.png", VALID_PNG_BYTES, "image/png")},
+        ).json()["id"]
+        blocked_img = client.post(
+            f"/api/conversations/{conv_id}/messages",
+            json={
+                "client_message_id": "ai-3",
+                "content": "Look at this",
+                "attachment_id": att_id,
+            },
+        )
+        assert blocked_img.status_code == 403
+        assert provider_calls["count"] == 1
+
+        # Direct provider-boundary check: _run_tracked_interaction also blocks withdrawn consent
+        from app.llm_adapter import AIConsentWithdrawnError, ProviderUsageTracker, _run_tracked_interaction
+
+        with SessionLocal() as db:
+            tracker = ProviderUsageTracker(
+                db=db,
+                conversation_id=conv_id,
+                visitor_session_id=None,
+                remaining_calls=4,
+            )
+            with pytest.raises(AIConsentWithdrawnError):
+                _run_tracked_interaction(
+                    None,
+                    operation="extract_facts",
+                    max_output_tokens=100,
+                    system_instruction="test",
+                    interaction_input="test",
+                    temperature=0.0,
+                    response_schema={},
+                    usage_tracker=tracker,
+                )
+
+        # Contact follow-up handoff remains independent
+        handoff = client.post(
+            f"/api/conversations/{conv_id}/handoff",
+            json={
+                "reason": "human_requested",
+                "contact_email": "human@example.com",
+                "follow_up_consent": True,
+                "policy_version": "privacy_policy_v1",
+            },
+        )
+        assert handoff.status_code == 200
+
+        # Explicit re-grant restores AI processing
+        regrant = client.post(
+            f"/api/conversations/{conv_id}/consent",
+            json={
+                "purpose": "chat_ai_processing",
+                "state": "granted",
+                "policy_version": "privacy_policy_v1",
+                "source": "chat_ui",
+            },
+        )
+        assert regrant.status_code == 200
+        resumed = client.post(
+            f"/api/conversations/{conv_id}/messages",
+            json={"client_message_id": "ai-4", "content": "Let's continue"},
+        )
+        assert resumed.status_code == 200
+        assert provider_calls["count"] == 2
+
+
+def test_privacy_request_state_transitions_and_partial_file_isolation(
+    privacy_env, monkeypatch
+):
+    SessionLocal, upload_dir = privacy_env
+
+    # Seed two open privacy requests + two storage jobs (one fails, one succeeds)
+    with SessionLocal() as db:
+        db.add_all(
+            [
+                Conversation(id="c-pr-1", title="PR1", status="active", preferred_language="en"),
+                Conversation(id="c-pr-2", title="PR2", status="active", preferred_language="en"),
+                PrivacyRequest(
+                    id="pr-1",
+                    conversation_id="c-pr-1",
+                    request_type="delete",
+                    status="open",
+                ),
+                PrivacyRequest(
+                    id="pr-2",
+                    conversation_id="c-pr-2",
+                    request_type="delete",
+                    status="open",
+                ),
+                MessageAttachment(
+                    id="att-ok",
+                    conversation_id="c-pr-1",
+                    storage_key="ok_file.png",
+                    original_filename="ok.png",
+                    mime_type="image/png",
+                    size_bytes=10,
+                    sha256="1",
+                ),
+                MessageAttachment(
+                    id="att-fail",
+                    conversation_id="c-pr-1",
+                    storage_key="fail_file.png",
+                    original_filename="fail.png",
+                    mime_type="image/png",
+                    size_bytes=10,
+                    sha256="2",
+                ),
+            ]
+        )
+        db.commit()
+
+    def selective_delete(key: str) -> None:
+        if key == "fail_file.png":
+            raise StorageError("permission denied")
+
+    monkeypatch.setattr("app.retention.delete_image", selective_delete)
+
+    with TestClient(app) as admin_client:
+        admin_client.post(
+            "/api/admin/auth/login",
+            json={"email": "admin@agency.local", "password": "SuperSecureAdmin123!"},
+        )
+
+        # open -> completed with 1 failed file reports pending_retry without leaking paths
+        res_1 = admin_client.patch(
+            "/api/admin/privacy-requests/pr-1",
+            json={"status": "completed"},
+        )
+        assert res_1.status_code == 200
+        assert res_1.json()["cleanup_status"] == "pending_retry"
+        assert res_1.json()["pending_file_deletions"] == 1
+        assert "fail_file.png" not in res_1.text
+
+        # completed -> rejected or completed again -> 409 Conflict
+        assert (
+            admin_client.patch(
+                "/api/admin/privacy-requests/pr-1",
+                json={"status": "rejected"},
+            ).status_code
+            == 409
+        )
+        assert (
+            admin_client.patch(
+                "/api/admin/privacy-requests/pr-1",
+                json={"status": "completed"},
+            ).status_code
+            == 409
+        )
+
+        # open -> rejected succeeds, and rejected -> completed returns 409 Conflict
+        res_2 = admin_client.patch(
+            "/api/admin/privacy-requests/pr-2",
+            json={"status": "rejected", "notes": "Duplicate"},
+        )
+        assert res_2.status_code == 200
+        assert (
+            admin_client.patch(
+                "/api/admin/privacy-requests/pr-2",
+                json={"status": "completed"},
+            ).status_code
+            == 409
+        )
+
+    # Verify one failed file did not block the other job from completing
+    with SessionLocal() as db:
+        jobs = list(db.scalars(select(StorageDeletionJob)).all())
+        by_key = {j.storage_key: j for j in jobs}
+        assert by_key["ok_file.png"].status == "completed"
+        assert by_key["fail_file.png"].status == "pending"
+        assert by_key["fail_file.png"].attempt_count == 1

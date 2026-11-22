@@ -15,6 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.config import settings
+from app.retention import AIConsentWithdrawnError, is_ai_processing_consent_withdrawn
 from app.sales_intelligence import ExtractedProfileUpdate
 from app.usage_controls import (
     AIMessageBudgetError,
@@ -360,6 +361,15 @@ def _run_tracked_interaction(
     usage_id: str | None = None
     pricing = None
     if usage_tracker is not None:
+        if (
+            usage_tracker.conversation_id is not None
+            and is_ai_processing_consent_withdrawn(
+                usage_tracker.db, usage_tracker.conversation_id
+            )
+        ):
+            raise AIConsentWithdrawnError(
+                "AI processing consent has been withdrawn for this conversation."
+            )
         usage_tracker.consume_call()
         est_in = _estimate_input_tokens(system_instruction, interaction_input)
         try:

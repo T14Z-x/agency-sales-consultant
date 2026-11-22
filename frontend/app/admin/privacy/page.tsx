@@ -131,10 +131,17 @@ export default function AdminPrivacyPage() {
             <li>Expired visitor sessions (&gt;30d): {retentionResult.expired_visitor_sessions_deleted}</li>
             <li>Expired admin sessions (&gt;30d): {retentionResult.expired_admin_sessions_deleted}</li>
             <li>Inactive conversations (&gt;180d, no active lead/handoff): {retentionResult.inactive_conversations_deleted}</li>
+            <li>Pending file deletion retries: {retentionResult.pending_storage_deletions}</li>
+            {!retentionResult.dry_run && (
+              <li>
+                File deletion jobs: {retentionResult.storage_deletions_completed} completed ·{' '}
+                {retentionResult.storage_deletions_failed} failed
+              </li>
+            )}
           </ul>
-          {retentionResult.storage_errors.length > 0 && (
-            <p className="admin-alert error">
-              Storage unlink errors: {retentionResult.storage_errors.join(', ')}
+          {retentionResult.pending_storage_deletions > 0 && (
+            <p className="admin-alert info">
+              {retentionResult.pending_storage_deletions} file deletion job(s) remain pending retry.
             </p>
           )}
         </div>

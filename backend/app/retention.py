@@ -1,4 +1,4 @@
-"""Retention cleanup and complete PII deletion engine (M4.3).
+"""Retention cleanup, consent state lookup, and durable PII/file deletion engine (M4.3).
 
 All retention rules are strictly bounded to approved policies:
 - Unlinked uploaded files older than 24 hours.
@@ -6,13 +6,15 @@ All retention rules are strictly bounded to approved policies:
 - Inactive conversations older than 180 days without active leads, open/in-progress
   handoffs, or unresolved privacy requests.
 
-Never deletes AIUsageLog or AuditLog financial/security records.
+Failed physical file deletions are persisted in `storage_deletion_jobs` for
+idempotent retry without exposing internal storage keys to public APIs.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import uuid
 
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import Session
@@ -28,12 +30,17 @@ from app.models import (
     Message,
     MessageAttachment,
     PrivacyRequest,
+    StorageDeletionJob,
     VisitorSession,
 )
 from app.storage import StorageError, delete_image
 
 ACTIVE_LEAD_STAGES = ("qualified", "handoff", "won")
 ACTIVE_HANDOFF_STATUSES = ("open", "in_progress")
+
+
+class AIConsentWithdrawnError(RuntimeError):
+    """Raised when chat_ai_processing consent has been withdrawn for a conversation."""
 
 
 @dataclass
@@ -43,7 +50,22 @@ class RetentionRunSummary:
     expired_visitor_sessions_deleted: int = 0
     expired_admin_sessions_deleted: int = 0
     inactive_conversations_deleted: int = 0
-    storage_errors: list[str] = field(default_factory=list)
+    pending_storage_deletions: int = 0
+    storage_deletions_completed: int = 0
+    storage_deletions_failed: int = 0
+
+
+def is_ai_processing_consent_withdrawn(db: Session, conversation_id: str) -> bool:
+    """Return True if the latest chat_ai_processing consent for this conversation is withdrawn."""
+    latest = db.scalar(
+        select(ConsentRecord)
+        .where(
+            ConsentRecord.conversation_id == conversation_id,
+            ConsentRecord.purpose == "chat_ai_processing",
+        )
+        .order_by(ConsentRecord.created_at.desc(), ConsentRecord.id.desc())
+    )
+    return latest is not None and latest.state == "withdrawn"
 
 
 def conversation_has_active_sales_record(db: Session, conversation_id: str) -> bool:
@@ -70,7 +92,80 @@ def conversation_has_active_sales_record(db: Session, conversation_id: str) -> b
 
 def delete_lead_and_related(db: Session, lead: Lead) -> None:
     """Delete a lead and its cascading profile facts and internal notes."""
+    db.execute(
+        update(ConsentRecord)
+        .where(ConsentRecord.lead_id == lead.id)
+        .values(lead_id=None)
+        .execution_options(synchronize_session=False)
+    )
     db.delete(lead)
+
+
+def enqueue_storage_deletion_jobs(db: Session, storage_keys: list[str]) -> list[str]:
+    """Create durable pending deletion jobs inside the caller's DB transaction."""
+    job_ids: list[str] = []
+    now = datetime.now(timezone.utc)
+    for key in storage_keys:
+        job_id = uuid.uuid4().hex
+        db.add(
+            StorageDeletionJob(
+                id=job_id,
+                storage_key=key,
+                status="pending",
+                attempt_count=0,
+                created_at=now,
+            )
+        )
+        job_ids.append(job_id)
+    return job_ids
+
+
+def process_storage_deletion_jobs(
+    db: Session,
+    *,
+    job_ids: list[str] | None = None,
+    limit: int = 100,
+) -> tuple[int, int]:
+    """Attempt physical file deletion for pending jobs; return (completed, failed) counts."""
+    stmt = (
+        select(StorageDeletionJob)
+        .where(StorageDeletionJob.status == "pending")
+        .order_by(StorageDeletionJob.created_at.asc())
+        .limit(limit)
+    )
+    if job_ids is not None:
+        if not job_ids:
+            return 0, 0
+        stmt = stmt.where(StorageDeletionJob.id.in_(job_ids))
+
+    jobs = list(db.scalars(stmt).all())
+    if not jobs:
+        return 0, 0
+
+    completed = 0
+    failed = 0
+    now = datetime.now(timezone.utc)
+    for job in jobs:
+        job.attempt_count += 1
+        try:
+            delete_image(job.storage_key)
+        except FileNotFoundError:
+            # Already absent on disk -> treat as successfully deleted.
+            job.status = "completed"
+            job.last_error = None
+            job.completed_at = now
+            completed += 1
+        except (StorageError, OSError) as exc:
+            job.last_error = f"{type(exc).__name__}: {exc}"[:500]
+            failed += 1
+        else:
+            job.status = "completed"
+            job.last_error = None
+            job.completed_at = now
+            completed += 1
+
+    db.commit()
+    return completed, failed
 
 
 def delete_conversation_and_related(
@@ -79,11 +174,10 @@ def delete_conversation_and_related(
     *,
     delete_lead: bool = True,
 ) -> tuple[int, list[str]]:
-    """Stage full deletion of a conversation, attachments, and optional lead PII.
+    """Stage full deletion of a conversation, attachments, and durable storage jobs.
 
-    Returns (deleted_attachment_count, storage_keys_to_unlink).
-    Caller must commit the DB transaction and then unlink storage keys via
-    unlink_storage_keys().
+    Returns (deleted_attachment_count, queued_storage_job_ids).
+    Caller must commit the DB transaction and then call process_storage_deletion_jobs().
     """
     attachments = list(
         db.scalars(
@@ -93,16 +187,11 @@ def delete_conversation_and_related(
         ).all()
     )
     storage_keys = [att.storage_key for att in attachments]
+    job_ids = enqueue_storage_deletion_jobs(db, storage_keys)
 
     if delete_lead:
         lead = db.scalar(select(Lead).where(Lead.conversation_id == conversation.id))
         if lead is not None:
-            db.execute(
-                update(ConsentRecord)
-                .where(ConsentRecord.lead_id == lead.id)
-                .values(lead_id=None)
-                .execution_options(synchronize_session=False)
-            )
             delete_lead_and_related(db, lead)
 
     db.execute(
@@ -127,18 +216,7 @@ def delete_conversation_and_related(
     for att in attachments:
         db.delete(att)
     db.delete(conversation)
-    return len(storage_keys), storage_keys
-
-
-def unlink_storage_keys(storage_keys: list[str]) -> list[str]:
-    """Delete physical files safely, returning any keys that failed to unlink."""
-    failed: list[str] = []
-    for key in storage_keys:
-        try:
-            delete_image(key)
-        except (StorageError, OSError):
-            failed.append(key)
-    return failed
+    return len(storage_keys), job_ids
 
 
 def run_retention_cleanup(
@@ -165,12 +243,11 @@ def run_retention_cleanup(
         ).all()
     )
     summary.orphan_uploads_deleted = len(orphan_rows)
-    orphan_keys = [row.storage_key for row in orphan_rows]
     if not dry_run and orphan_rows:
+        enqueue_storage_deletion_jobs(db, [row.storage_key for row in orphan_rows])
         for row in orphan_rows:
             db.delete(row)
         db.commit()
-        summary.storage_errors.extend(unlink_storage_keys(orphan_keys))
 
     # 2. Expired or revoked visitor sessions after 30 days
     session_cutoff = current_time - timedelta(days=settings.retention_expired_session_days)
@@ -252,11 +329,31 @@ def run_retention_cleanup(
 
     summary.inactive_conversations_deleted = len(eligible_convs)
     if not dry_run and eligible_convs:
-        keys_to_unlink: list[str] = []
         for conv in eligible_convs:
-            _, keys = delete_conversation_and_related(db, conv, delete_lead=True)
-            keys_to_unlink.extend(keys)
+            delete_conversation_and_related(db, conv, delete_lead=True)
         db.commit()
-        summary.storage_errors.extend(unlink_storage_keys(keys_to_unlink))
+
+    # 5. Process any pending durable storage deletion jobs (including retries from prior failures)
+    if dry_run:
+        summary.pending_storage_deletions = int(
+            db.scalar(
+                select(func.count(StorageDeletionJob.id)).where(
+                    StorageDeletionJob.status == "pending"
+                )
+            )
+            or 0
+        )
+    else:
+        completed, failed = process_storage_deletion_jobs(db, limit=batch_size)
+        summary.storage_deletions_completed = completed
+        summary.storage_deletions_failed = failed
+        summary.pending_storage_deletions = int(
+            db.scalar(
+                select(func.count(StorageDeletionJob.id)).where(
+                    StorageDeletionJob.status == "pending"
+                )
+            )
+            or 0
+        )
 
     return summary

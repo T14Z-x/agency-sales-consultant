@@ -599,6 +599,7 @@ export default function Home() {
   const [showPrivacyModal, setShowPrivacyModal] = useState(false);
   const [privacyNoticeMsg, setPrivacyNoticeMsg] = useState<string | null>(null);
   const [privacyBusy, setPrivacyBusy] = useState(false);
+  const [aiConsentWithdrawn, setAiConsentWithdrawn] = useState(false);
   const [recentChats, setRecentChats] = useState<RecentChat[]>([]);
   const [loadingChatId, setLoadingChatId] = useState<string | null>(null);
 
@@ -884,6 +885,7 @@ export default function Home() {
     setHandoffEmail('');
     setHandoffPhone('');
     setHandoffConsent(false);
+    setAiConsentWithdrawn(false);
     setPrivacyNoticeMsg(null);
     pendingMessageId.current = null;
     clearSelectedImage();
@@ -1127,9 +1129,12 @@ export default function Home() {
               : `You are sending messages too quickly. Please try again in ${retryAfter ?? 'a few'} seconds.`,
           );
         }
-        const errorBody: { detail?: string | ApiErrorDetail } =
+        const errorBody: { detail?: string | { message?: string; code?: string } } =
           await messageResponse.json().catch(() => ({}));
         if (typeof errorBody.detail === 'object' && errorBody.detail !== null) {
+          if (errorBody.detail.code === 'ai_consent_withdrawn') {
+            setAiConsentWithdrawn(true);
+          }
           throw new Error(errorBody.detail.message ?? turnCopy.sendError);
         }
         throw new Error(errorBody.detail ?? turnCopy.sendError);
@@ -1208,6 +1213,46 @@ export default function Home() {
       setError(err instanceof Error ? err.message : copy.genericError);
     } finally {
       setHandoffSaving(false);
+    }
+  }
+
+  async function toggleAiConsent(nextState: 'granted' | 'withdrawn') {
+    if (!conversationId || privacyBusy) return;
+    setPrivacyBusy(true);
+    setError(null);
+    setPrivacyNoticeMsg(null);
+    try {
+      const res = await fetch(
+        `${apiBaseUrl}/api/conversations/${conversationId}/consent`,
+        {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            purpose: 'chat_ai_processing',
+            state: nextState,
+            policy_version: policyVersion,
+            source: 'chat_ui',
+          }),
+        },
+      );
+      if (!res.ok) {
+        throw new Error(copy.genericError);
+      }
+      setAiConsentWithdrawn(nextState === 'withdrawn');
+      setPrivacyNoticeMsg(
+        nextState === 'withdrawn'
+          ? interfaceLanguage === 'bn'
+            ? 'এই কথোপকথনের জন্য AI প্রক্রিয়াকরণ বন্ধ করা হয়েছে। আপনি চাইলে পুনরায় চালু করতে পারেন বা আমাদের টিমের সাথে কথা বলতে পারেন।'
+            : 'AI processing is now disabled for this chat. You can re-enable it anytime or request a follow-up from our team.'
+          : interfaceLanguage === 'bn'
+            ? 'AI প্রক্রিয়াকরণ পুনরায় চালু হয়েছে।'
+            : 'AI processing has been re-enabled for this conversation.',
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : copy.genericError);
+    } finally {
+      setPrivacyBusy(false);
     }
   }
 
@@ -1403,6 +1448,22 @@ export default function Home() {
                 type="button"
               >
                 {interfaceLanguage === 'bn' ? 'ডেটা মুছুন' : 'Delete data'}
+              </button>
+              <button
+                className="sidebar-mini-btn"
+                disabled={privacyBusy}
+                onClick={() =>
+                  void toggleAiConsent(aiConsentWithdrawn ? 'granted' : 'withdrawn')
+                }
+                type="button"
+              >
+                {aiConsentWithdrawn
+                  ? interfaceLanguage === 'bn'
+                    ? 'AI চালু'
+                    : 'Enable AI'
+                  : interfaceLanguage === 'bn'
+                    ? 'AI বন্ধ'
+                    : 'Pause AI'}
               </button>
             </div>
           )}
@@ -1701,6 +1762,25 @@ export default function Home() {
                       ? 'ধন্যবাদ! আপনার যোগাযোগের তথ্য আমাদের টিমের কিউতে যুক্ত হয়েছে।'
                       : 'Thanks! Your contact details have been logged for our team to follow up.'}
                   </span>
+                </div>
+              )}
+              {aiConsentWithdrawn && (
+                <div className="privacy-banner" role="status">
+                  <span>
+                    {interfaceLanguage === 'bn'
+                      ? 'আপনি AI প্রক্রিয়াকরণ বন্ধ করেছেন। চালিয়ে যেতে পুনরায় সম্মতি দিন অথবা আমাদের টিমের সাথে যোগাযোগ করুন।'
+                      : 'AI processing is disabled because consent was withdrawn. Re-enable AI processing to continue chatting or contact our team.'}
+                  </span>
+                  <button
+                    className="privacy-link"
+                    disabled={privacyBusy}
+                    onClick={() => void toggleAiConsent('granted')}
+                    type="button"
+                  >
+                    {interfaceLanguage === 'bn'
+                      ? 'AI পুনরায় চালু করুন'
+                      : 'Re-enable AI processing'}
+                  </button>
                 </div>
               )}
               <div ref={messagesEndRef} />

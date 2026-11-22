@@ -49,8 +49,8 @@ from app.rate_limit import (
 from app.retention import (
     delete_conversation_and_related,
     delete_lead_and_related,
+    process_storage_deletion_jobs,
     run_retention_cleanup,
-    unlink_storage_keys,
 )
 from app.sales_intelligence import recompute_lead_intelligence
 from app.storage import StorageError, delete_image
@@ -655,7 +655,7 @@ def delete_admin_conversation(
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
 
-    deleted_attachments, storage_keys = delete_conversation_and_related(
+    deleted_attachments, job_ids = delete_conversation_and_related(
         db,
         conversation,
         delete_lead=True,
@@ -670,12 +670,12 @@ def delete_admin_conversation(
     )
     db.commit()
 
-    failed_files = unlink_storage_keys(storage_keys)
+    _, failed_count = process_storage_deletion_jobs(db, job_ids=job_ids)
     return {
         "status": "deleted",
         "conversation_id": conversation_id,
         "deleted_attachments": deleted_attachments,
-        "storage_errors": failed_files,
+        "pending_file_deletions": failed_count,
     }
 
 
@@ -1686,6 +1686,8 @@ class PrivacyRequestItem(BaseModel):
     handled_by: str | None
     created_at: datetime
     completed_at: datetime | None
+    cleanup_status: Literal["not_applicable", "completed", "pending_retry"] = "not_applicable"
+    pending_file_deletions: int = 0
 
 
 class PrivacyRequestUpdateRequest(BaseModel):
@@ -1703,7 +1705,9 @@ class RetentionRunResponse(BaseModel):
     expired_visitor_sessions_deleted: int
     expired_admin_sessions_deleted: int
     inactive_conversations_deleted: int
-    storage_errors: list[str]
+    pending_storage_deletions: int
+    storage_deletions_completed: int
+    storage_deletions_failed: int
 
 
 @router.delete("/leads/{lead_id}")
@@ -1763,20 +1767,29 @@ def resolve_privacy_request(
     current_admin: AdminUser = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    req_row = db.get(PrivacyRequestRecord, request_id)
+    req_row = db.execute(
+        select(PrivacyRequestRecord)
+        .where(PrivacyRequestRecord.id == request_id)
+        .with_for_update()
+    ).scalar_one_or_none()
     if req_row is None:
         raise HTTPException(status_code=404, detail="Privacy request not found")
 
-    storage_keys: list[str] = []
+    if req_row.status != "open":
+        raise HTTPException(
+            status_code=409,
+            detail=f"Privacy request is already {req_row.status} and cannot be modified.",
+        )
+
+    job_ids: list[str] = []
     if (
         payload.status == "completed"
-        and req_row.status != "completed"
         and req_row.request_type == "delete"
         and req_row.conversation_id is not None
     ):
         conv = db.get(ConversationRecord, req_row.conversation_id)
         if conv is not None:
-            _, storage_keys = delete_conversation_and_related(
+            _, job_ids = delete_conversation_and_related(
                 db, conv, delete_lead=True
             )
 
@@ -1793,12 +1806,17 @@ def resolve_privacy_request(
         action=f"privacy_request.{payload.status}",
         entity_type="privacy_request",
         entity_id=req_row.id,
-        metadata={"request_type": req_row.request_type},
+        metadata={"request_type": req_row.request_type, "queued_file_jobs": len(job_ids)},
     )
     db.commit()
     db.refresh(req_row)
-    if storage_keys:
-        unlink_storage_keys(storage_keys)
+
+    cleanup_status: Literal["not_applicable", "completed", "pending_retry"] = "not_applicable"
+    pending_file_deletions = 0
+    if payload.status == "completed" and req_row.request_type == "delete":
+        _, failed_count = process_storage_deletion_jobs(db, job_ids=job_ids)
+        pending_file_deletions = failed_count
+        cleanup_status = "pending_retry" if failed_count > 0 else "completed"
 
     return PrivacyRequestItem(
         id=req_row.id,
@@ -1810,6 +1828,8 @@ def resolve_privacy_request(
         handled_by=req_row.handled_by,
         created_at=req_row.created_at,
         completed_at=req_row.completed_at,
+        cleanup_status=cleanup_status,
+        pending_file_deletions=pending_file_deletions,
     )
 
 
@@ -1833,7 +1853,9 @@ def run_admin_retention_cleanup(
             "expired_visitor_sessions_deleted": summary.expired_visitor_sessions_deleted,
             "expired_admin_sessions_deleted": summary.expired_admin_sessions_deleted,
             "inactive_conversations_deleted": summary.inactive_conversations_deleted,
-            "storage_error_count": len(summary.storage_errors),
+            "pending_storage_deletions": summary.pending_storage_deletions,
+            "storage_deletions_completed": summary.storage_deletions_completed,
+            "storage_deletions_failed": summary.storage_deletions_failed,
         },
     )
     db.commit()
@@ -1843,5 +1865,7 @@ def run_admin_retention_cleanup(
         expired_visitor_sessions_deleted=summary.expired_visitor_sessions_deleted,
         expired_admin_sessions_deleted=summary.expired_admin_sessions_deleted,
         inactive_conversations_deleted=summary.inactive_conversations_deleted,
-        storage_errors=summary.storage_errors,
+        pending_storage_deletions=summary.pending_storage_deletions,
+        storage_deletions_completed=summary.storage_deletions_completed,
+        storage_deletions_failed=summary.storage_deletions_failed,
     )

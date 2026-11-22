@@ -51,9 +51,11 @@ from app.models import (
     VisitorSession as VisitorSessionRecord,
 )
 from app.retention import (
+    AIConsentWithdrawnError,
     conversation_has_active_sales_record,
     delete_conversation_and_related,
-    unlink_storage_keys,
+    is_ai_processing_consent_withdrawn,
+    process_storage_deletion_jobs,
 )
 from app.schemas import (
     AttachmentSummary,
@@ -644,13 +646,50 @@ def send_message(
             started_at=step_started,
         )
 
-    # Persist the visitor's message before AI spending checks or provider calls
-    # so it is never lost if AI is paused, rate-limited, or fails.
+    # Persist the visitor's message before AI consent/spending checks or provider calls
+    # so it is never lost if AI is disabled, paused, rate-limited, or fails.
     db.commit()
 
     step_started = perf_counter()
+    if is_ai_processing_consent_withdrawn(db, conversation_id):
+        _record_processing_step(
+            trace,
+            "reply_generated",
+            "AI processing consent has been withdrawn for this conversation.",
+            status="failed",
+            started_at=step_started,
+        )
+        raise HTTPException(
+            status_code=403,
+            detail={
+                **_trace_error(
+                    "AI processing is currently disabled because you withdrew AI consent. Your message was saved—re-enable AI processing to continue or request a follow-up from our team.",
+                    trace,
+                ),
+                "code": "ai_consent_withdrawn",
+            },
+        )
+
     try:
         verify_ai_available(db, visitor_session_id=visitor_session.id)
+    except AIConsentWithdrawnError as error:
+        _record_processing_step(
+            trace,
+            "reply_generated",
+            "AI processing consent has been withdrawn for this conversation.",
+            status="failed",
+            started_at=step_started,
+        )
+        raise HTTPException(
+            status_code=403,
+            detail={
+                **_trace_error(
+                    "AI processing is currently disabled because you withdrew AI consent. Your message was saved—re-enable AI processing to continue or request a follow-up from our team.",
+                    trace,
+                ),
+                "code": "ai_consent_withdrawn",
+            },
+        ) from error
     except AISpendingPausedError as error:
         _record_processing_step(
             trace,
@@ -699,6 +738,24 @@ def send_message(
             )
         else:
             extracted = extract_profile_facts(context_messages)
+    except AIConsentWithdrawnError as error:
+        _record_processing_step(
+            trace,
+            "reply_generated",
+            "AI processing consent has been withdrawn for this conversation.",
+            status="failed",
+            started_at=step_started,
+        )
+        raise HTTPException(
+            status_code=403,
+            detail={
+                **_trace_error(
+                    "AI processing is currently disabled because you withdrew AI consent. Your message was saved—re-enable AI processing to continue or request a follow-up from our team.",
+                    trace,
+                ),
+                "code": "ai_consent_withdrawn",
+            },
+        ) from error
     except AIUsageControlError as error:
         _record_processing_step(
             trace,
@@ -783,6 +840,24 @@ def send_message(
                 context_messages,
                 **kwargs,
             )
+    except AIConsentWithdrawnError as error:
+        _record_processing_step(
+            trace,
+            "reply_generated",
+            "AI processing consent has been withdrawn for this conversation.",
+            status="failed",
+            started_at=step_started,
+        )
+        raise HTTPException(
+            status_code=403,
+            detail={
+                **_trace_error(
+                    "AI processing is currently disabled because you withdrew AI consent. Your message was saved—re-enable AI processing to continue or request a follow-up from our team.",
+                    trace,
+                ),
+                "code": "ai_consent_withdrawn",
+            },
+        ) from error
     except AISpendingPausedError as error:
         _record_processing_step(
             trace,
@@ -797,6 +872,24 @@ def send_message(
                 "Our AI consultant is temporarily paused. Your message was saved, and you can still request a callback from our team.",
                 trace,
             ),
+        ) from error
+    except AIConsentWithdrawnError as error:
+        _record_processing_step(
+            trace,
+            "reply_generated",
+            "AI processing consent has been withdrawn for this conversation.",
+            status="failed",
+            started_at=step_started,
+        )
+        raise HTTPException(
+            status_code=403,
+            detail={
+                **_trace_error(
+                    "AI processing is currently disabled because you withdrew AI consent. Your message was saved—re-enable AI processing to continue or request a follow-up from our team.",
+                    trace,
+                ),
+                "code": "ai_consent_withdrawn",
+            },
         ) from error
     except AIUsageControlError as error:
         _record_processing_step(
@@ -977,7 +1070,7 @@ def _record_consent_idempotent(
             ConsentRecordModel.purpose == purpose,
             ConsentRecordModel.policy_version == policy_version,
         )
-        .order_by(ConsentRecordModel.created_at.desc())
+        .order_by(ConsentRecordModel.created_at.desc(), ConsentRecordModel.id.desc())
     )
     if latest is not None and latest.state == state:
         return latest
@@ -1276,7 +1369,7 @@ def submit_visitor_privacy_request(
         )
 
     # Self-service deletion: no active lead or handoff blocks deletion.
-    _, storage_keys = delete_conversation_and_related(db, conversation, delete_lead=True)
+    _, job_ids = delete_conversation_and_related(db, conversation, delete_lead=True)
     remaining_convs = int(
         db.scalar(
             select(func.count(ConversationRecord.id)).where(
@@ -1289,7 +1382,7 @@ def submit_visitor_privacy_request(
     if remaining_convs == 0:
         revoke_visitor_session(db, visitor_session, response)
     db.commit()
-    unlink_storage_keys(storage_keys)
+    process_storage_deletion_jobs(db, job_ids=job_ids)
 
     return PrivacyRequestResponse(
         outcome="deleted_immediately",

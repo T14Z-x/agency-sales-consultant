@@ -274,6 +274,8 @@ export type PrivacyRequestItem = {
   handled_by: string | null;
   created_at: string;
   completed_at: string | null;
+  cleanup_status?: 'not_applicable' | 'completed' | 'pending_retry';
+  pending_file_deletions?: number;
 };
 
 export type RetentionRunResponse = {
@@ -282,7 +284,9 @@ export type RetentionRunResponse = {
   expired_visitor_sessions_deleted: number;
   expired_admin_sessions_deleted: number;
   inactive_conversations_deleted: number;
-  storage_errors: string[];
+  pending_storage_deletions: number;
+  storage_deletions_completed: number;
+  storage_deletions_failed: number;
 };
 
 export class AdminApiError extends Error {
