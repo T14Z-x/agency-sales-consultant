@@ -487,6 +487,7 @@ def _generate_validated_output(
     image: ImageInput | None = None,
     sales_context: str | None = None,
     usage_tracker: ProviderUsageTracker | None = None,
+    prompt_override: tuple[str, dict[str, str]] | None = None,
 ) -> ReplyOutput:
     if settings.llm_provider != "google":
         raise ModelConfigurationError(
@@ -496,9 +497,12 @@ def _generate_validated_output(
         raise ModelConfigurationError(
             "LLM_API_KEY is not configured for the Google Gemini provider."
         )
-    system_instruction, language_instructions = load_prompt_preset(
-        settings.llm_prompt_style
-    )
+    if prompt_override is not None:
+        system_instruction, language_instructions = prompt_override
+    else:
+        system_instruction, language_instructions = load_prompt_preset(
+            settings.llm_prompt_style
+        )
     if preferred_language not in language_instructions:
         raise ModelConfigurationError("Unsupported preferred conversation language.")
 
@@ -578,6 +582,7 @@ def generate_reply(
     preferred_language: Literal["auto", "en", "bn"] = "auto",
     sales_context: str | None = None,
     usage_tracker: ProviderUsageTracker | None = None,
+    prompt_override: tuple[str, dict[str, str]] | None = None,
 ) -> str:
     output = _generate_validated_output(
         messages,
@@ -585,6 +590,7 @@ def generate_reply(
         image=None,
         sales_context=sales_context,
         usage_tracker=usage_tracker,
+        prompt_override=prompt_override,
     )
     return output.content
 
@@ -595,6 +601,7 @@ def generate_reply_with_image(
     preferred_language: Literal["auto", "en", "bn"] = "auto",
     sales_context: str | None = None,
     usage_tracker: ProviderUsageTracker | None = None,
+    prompt_override: tuple[str, dict[str, str]] | None = None,
 ) -> tuple[str, str]:
     output = _generate_validated_output(
         messages,
@@ -602,6 +609,7 @@ def generate_reply_with_image(
         image=image,
         sales_context=sales_context,
         usage_tracker=usage_tracker,
+        prompt_override=prompt_override,
     )
     assert isinstance(output, VisionReplyOutput)
     return output.content, output.visual_summary

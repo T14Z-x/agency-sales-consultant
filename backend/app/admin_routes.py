@@ -38,8 +38,24 @@ from app.models import (
     MessageAttachment as MessageAttachmentRecord,
     PrivacyRequest as PrivacyRequestRecord,
     ProfileFact as ProfileFactRecord,
+    PromptVersion as PromptVersionRecord,
     RateLimitEvent,
     ServiceCatalog as ServiceCatalogRecord,
+)
+from app.llm_adapter import CORE_SYSTEM_RULES
+from app.prompts_manager import (
+    KEY_ACTIVE_PROMPT_STYLE,
+    KEY_ACTIVE_PROMPT_VERSION_ID,
+    MAX_CHANGE_NOTE_CHARS,
+    MAX_DESCRIPTION_CHARS,
+    PromptLifecycleError,
+    build_prompt_preview,
+    publish_prompt_version,
+    rollback_prompt_version,
+    run_offline_prompt_tests,
+    run_optional_live_prompt_test,
+    validate_prompt_fields,
+    validate_style_key,
 )
 from app.rate_limit import (
     cleanup_expired_rate_limit_counters,
@@ -1869,3 +1885,571 @@ def run_admin_retention_cleanup(
         storage_deletions_completed=summary.storage_deletions_completed,
         storage_deletions_failed=summary.storage_deletions_failed,
     )
+
+
+# ---------------------------------------------------------------------------
+# Prompt / Tone Management (ISS-06 Phase 2)
+# ---------------------------------------------------------------------------
+
+
+class PromptVersionItem(BaseModel):
+    id: str
+    style_key: str
+    version: int
+    title: str
+    description: str | None = None
+    tone_instruction: str
+    language_auto: str
+    language_en: str
+    language_bn: str
+    status: str
+    validation_passed: bool
+    test_passed: bool
+    last_tested_at: datetime | None = None
+    change_note: str | None = None
+    created_by: str | None = None
+    approved_by: str | None = None
+    published_by: str | None = None
+    created_at: datetime
+    approved_at: datetime | None = None
+    published_at: datetime | None = None
+
+
+class PromptOverviewResponse(BaseModel):
+    active_style_key: str
+    active_version_id: str | None = None
+    protected_core_rules: str
+    versions: list[PromptVersionItem]
+
+
+class PromptVersionCreateRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=MAX_DESCRIPTION_CHARS)
+    tone_instruction: str = Field(min_length=1)
+    language_auto: str = Field(min_length=1)
+    language_en: str = Field(min_length=1)
+    language_bn: str = Field(min_length=1)
+    change_note: str | None = Field(default=None, max_length=MAX_CHANGE_NOTE_CHARS)
+
+
+class PromptVersionUpdateRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=MAX_DESCRIPTION_CHARS)
+    tone_instruction: str | None = Field(default=None, min_length=1)
+    language_auto: str | None = Field(default=None, min_length=1)
+    language_en: str | None = Field(default=None, min_length=1)
+    language_bn: str | None = Field(default=None, min_length=1)
+    change_note: str | None = Field(default=None, max_length=MAX_CHANGE_NOTE_CHARS)
+
+
+class PromptValidateResponse(BaseModel):
+    version_id: str
+    validation_passed: bool
+    errors: list[str]
+
+
+class PromptPreviewRequest(BaseModel):
+    preferred_language: Literal["auto", "en", "bn"] = "auto"
+    sample_sales_context: str | None = None
+    has_image: bool = False
+
+
+class PromptPreviewResponse(BaseModel):
+    version_id: str
+    preferred_language: Literal["auto", "en", "bn"]
+    assembled_system_instruction: str
+
+
+class PromptTestRequest(BaseModel):
+    run_live_test: bool = False
+
+
+class PromptTestCheck(BaseModel):
+    name: str
+    passed: bool
+    detail: str
+
+
+class PromptTestResponse(BaseModel):
+    version_id: str
+    test_passed: bool
+    checks: list[PromptTestCheck]
+    live_test_executed: bool = False
+    live_sample_reply: str | None = None
+
+
+def _serialize_prompt_version(row: PromptVersionRecord) -> PromptVersionItem:
+    return PromptVersionItem(
+        id=row.id,
+        style_key=row.style_key,
+        version=row.version,
+        title=row.title,
+        description=row.description,
+        tone_instruction=row.tone_instruction,
+        language_auto=row.language_auto,
+        language_en=row.language_en,
+        language_bn=row.language_bn,
+        status=row.status,
+        validation_passed=row.validation_passed,
+        test_passed=row.test_passed,
+        last_tested_at=row.last_tested_at,
+        change_note=row.change_note,
+        created_by=row.created_by,
+        approved_by=row.approved_by,
+        published_by=row.published_by,
+        created_at=row.created_at,
+        approved_at=row.approved_at,
+        published_at=row.published_at,
+    )
+
+
+@router.get("/prompts", response_model=PromptOverviewResponse)
+def list_prompts(
+    _: AdminUser = Depends(require_operator),
+    db: Session = Depends(get_db),
+):
+    active_style_row = db.get(AppSetting, KEY_ACTIVE_PROMPT_STYLE)
+    active_version_row = db.get(AppSetting, KEY_ACTIVE_PROMPT_VERSION_ID)
+    versions = list(
+        db.scalars(
+            select(PromptVersionRecord).order_by(
+                PromptVersionRecord.style_key.asc(),
+                PromptVersionRecord.version.desc(),
+            )
+        ).all()
+    )
+    return PromptOverviewResponse(
+        active_style_key=(
+            active_style_row.value
+            if active_style_row is not None and active_style_row.value
+            else settings.llm_prompt_style
+        ),
+        active_version_id=(
+            active_version_row.value
+            if active_version_row is not None and active_version_row.value
+            else None
+        ),
+        protected_core_rules=CORE_SYSTEM_RULES,
+        versions=[_serialize_prompt_version(v) for v in versions],
+    )
+
+
+@router.get("/prompts/versions/{version_id}", response_model=PromptVersionItem)
+def get_prompt_version(
+    version_id: str,
+    _: AdminUser = Depends(require_operator),
+    db: Session = Depends(get_db),
+):
+    row = db.get(PromptVersionRecord, version_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Prompt version not found")
+    return _serialize_prompt_version(row)
+
+
+@router.get("/prompts/{style_key}", response_model=list[PromptVersionItem])
+def list_prompt_versions_by_style(
+    style_key: str,
+    _: AdminUser = Depends(require_operator),
+    db: Session = Depends(get_db),
+):
+    try:
+        normalized = validate_style_key(style_key)
+    except PromptLifecycleError as err:
+        raise HTTPException(status_code=err.status_code, detail=err.detail) from err
+    rows = list(
+        db.scalars(
+            select(PromptVersionRecord)
+            .where(PromptVersionRecord.style_key == normalized)
+            .order_by(PromptVersionRecord.version.desc())
+        ).all()
+    )
+    if not rows:
+        raise HTTPException(status_code=404, detail="Prompt style not found")
+    return [_serialize_prompt_version(r) for r in rows]
+
+
+@router.post(
+    "/prompts/{style_key}/versions",
+    response_model=PromptVersionItem,
+    status_code=201,
+)
+def create_prompt_draft(
+    style_key: str,
+    payload: PromptVersionCreateRequest,
+    _: None = Depends(require_origin_check),
+    current_admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    try:
+        normalized = validate_style_key(style_key)
+    except PromptLifecycleError as err:
+        raise HTTPException(status_code=err.status_code, detail=err.detail) from err
+
+    valid, val_errors = validate_prompt_fields(
+        style_key=normalized,
+        title=payload.title,
+        tone_instruction=payload.tone_instruction,
+        language_auto=payload.language_auto,
+        language_en=payload.language_en,
+        language_bn=payload.language_bn,
+    )
+    if not valid:
+        raise HTTPException(status_code=422, detail=" ".join(val_errors))
+
+    latest_version = db.scalar(
+        select(func.max(PromptVersionRecord.version)).where(
+            PromptVersionRecord.style_key == normalized
+        )
+    )
+    next_version = int(latest_version or 0) + 1
+    row = PromptVersionRecord(
+        id=uuid.uuid4().hex,
+        style_key=normalized,
+        version=next_version,
+        title=payload.title.strip(),
+        description=payload.description.strip() if payload.description else None,
+        tone_instruction=payload.tone_instruction.strip(),
+        language_auto=payload.language_auto.strip(),
+        language_en=payload.language_en.strip(),
+        language_bn=payload.language_bn.strip(),
+        status="draft",
+        validation_passed=True,
+        test_passed=False,
+        change_note=payload.change_note.strip() if payload.change_note else None,
+        created_by=current_admin.id,
+        created_at=datetime.now(timezone.utc),
+    )
+    db.add(row)
+    record_audit_event(
+        db,
+        actor_user_id=current_admin.id,
+        action="prompt.draft_created",
+        entity_type="prompt_version",
+        entity_id=row.id,
+        metadata={"style_key": normalized, "version": next_version},
+    )
+    db.commit()
+    db.refresh(row)
+    return _serialize_prompt_version(row)
+
+
+@router.patch("/prompts/versions/{version_id}", response_model=PromptVersionItem)
+def update_prompt_draft(
+    version_id: str,
+    payload: PromptVersionUpdateRequest,
+    _: None = Depends(require_origin_check),
+    current_admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    row = db.scalar(
+        select(PromptVersionRecord)
+        .where(PromptVersionRecord.id == version_id)
+        .with_for_update()
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail="Prompt version not found")
+    if row.status != "draft":
+        raise HTTPException(
+            status_code=409,
+            detail=f"Only draft versions can be edited (current status: {row.status}).",
+        )
+
+    new_title = payload.title.strip() if payload.title is not None else row.title
+    new_tone = (
+        payload.tone_instruction.strip()
+        if payload.tone_instruction is not None
+        else row.tone_instruction
+    )
+    new_auto = (
+        payload.language_auto.strip()
+        if payload.language_auto is not None
+        else row.language_auto
+    )
+    new_en = (
+        payload.language_en.strip()
+        if payload.language_en is not None
+        else row.language_en
+    )
+    new_bn = (
+        payload.language_bn.strip()
+        if payload.language_bn is not None
+        else row.language_bn
+    )
+
+    valid, val_errors = validate_prompt_fields(
+        style_key=row.style_key,
+        title=new_title,
+        tone_instruction=new_tone,
+        language_auto=new_auto,
+        language_en=new_en,
+        language_bn=new_bn,
+    )
+    if not valid:
+        raise HTTPException(status_code=422, detail=" ".join(val_errors))
+
+    row.title = new_title
+    if payload.description is not None:
+        row.description = payload.description.strip() or None
+    row.tone_instruction = new_tone
+    row.language_auto = new_auto
+    row.language_en = new_en
+    row.language_bn = new_bn
+    if payload.change_note is not None:
+        row.change_note = payload.change_note.strip() or None
+    row.validation_passed = True
+    row.test_passed = False
+    row.last_tested_at = None
+
+    record_audit_event(
+        db,
+        actor_user_id=current_admin.id,
+        action="prompt.draft_updated",
+        entity_type="prompt_version",
+        entity_id=row.id,
+        metadata={"style_key": row.style_key, "version": row.version},
+    )
+    db.commit()
+    db.refresh(row)
+    return _serialize_prompt_version(row)
+
+
+@router.post("/prompts/versions/{version_id}/validate", response_model=PromptValidateResponse)
+def validate_prompt_version(
+    version_id: str,
+    _: None = Depends(require_origin_check),
+    current_admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    row = db.get(PromptVersionRecord, version_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Prompt version not found")
+
+    valid, val_errors = validate_prompt_fields(
+        style_key=row.style_key,
+        title=row.title,
+        tone_instruction=row.tone_instruction,
+        language_auto=row.language_auto,
+        language_en=row.language_en,
+        language_bn=row.language_bn,
+    )
+    row.validation_passed = valid
+    record_audit_event(
+        db,
+        actor_user_id=current_admin.id,
+        action="prompt.validated",
+        entity_type="prompt_version",
+        entity_id=row.id,
+        metadata={"validation_passed": valid, "errors": val_errors},
+    )
+    db.commit()
+    return PromptValidateResponse(
+        version_id=row.id,
+        validation_passed=valid,
+        errors=val_errors,
+    )
+
+
+@router.post("/prompts/versions/{version_id}/preview", response_model=PromptPreviewResponse)
+def preview_prompt_version(
+    version_id: str,
+    payload: PromptPreviewRequest,
+    _: None = Depends(require_origin_check),
+    current_admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    row = db.get(PromptVersionRecord, version_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Prompt version not found")
+
+    assembled = build_prompt_preview(
+        row,
+        preferred_language=payload.preferred_language,
+        sample_sales_context=payload.sample_sales_context,
+        has_image=payload.has_image,
+    )
+    record_audit_event(
+        db,
+        actor_user_id=current_admin.id,
+        action="prompt.previewed",
+        entity_type="prompt_version",
+        entity_id=row.id,
+        metadata={"preferred_language": payload.preferred_language},
+    )
+    db.commit()
+    return PromptPreviewResponse(
+        version_id=row.id,
+        preferred_language=payload.preferred_language,
+        assembled_system_instruction=assembled,
+    )
+
+
+@router.post("/prompts/versions/{version_id}/test", response_model=PromptTestResponse)
+def test_prompt_version(
+    version_id: str,
+    payload: PromptTestRequest,
+    _: None = Depends(require_origin_check),
+    current_admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    row = db.scalar(
+        select(PromptVersionRecord)
+        .where(PromptVersionRecord.id == version_id)
+        .with_for_update()
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail="Prompt version not found")
+
+    offline_passed, checks = run_offline_prompt_tests(row)
+    live_executed = False
+    live_reply: str | None = None
+    overall_passed = offline_passed
+
+    if offline_passed and payload.run_live_test:
+        try:
+            live_res = run_optional_live_prompt_test(db, row)
+            live_executed = True
+            live_reply = live_res["sample_reply"]
+            checks.append(
+                {
+                    "name": "live_gemini_smoke_test",
+                    "passed": live_res["passed"],
+                    "detail": "Live Gemini test returned a validated JSON reply.",
+                }
+            )
+            overall_passed = overall_passed and bool(live_res["passed"])
+        except PromptLifecycleError as err:
+            raise HTTPException(status_code=err.status_code, detail=err.detail) from err
+
+    row.validation_passed = checks[0]["passed"]
+    row.test_passed = overall_passed
+    row.last_tested_at = datetime.now(timezone.utc) if overall_passed else None
+
+    record_audit_event(
+        db,
+        actor_user_id=current_admin.id,
+        action="prompt.tested",
+        entity_type="prompt_version",
+        entity_id=row.id,
+        metadata={
+            "test_passed": overall_passed,
+            "live_test_executed": live_executed,
+        },
+    )
+    db.commit()
+    return PromptTestResponse(
+        version_id=row.id,
+        test_passed=overall_passed,
+        checks=[PromptTestCheck(**c) for c in checks],
+        live_test_executed=live_executed,
+        live_sample_reply=live_reply,
+    )
+
+
+@router.post("/prompts/versions/{version_id}/approve", response_model=PromptVersionItem)
+def approve_prompt_version(
+    version_id: str,
+    _: None = Depends(require_origin_check),
+    current_admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    row = db.scalar(
+        select(PromptVersionRecord)
+        .where(PromptVersionRecord.id == version_id)
+        .with_for_update()
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail="Prompt version not found")
+    if row.status != "draft":
+        raise HTTPException(
+            status_code=409,
+            detail=f"Only draft versions can be approved (current status: {row.status}).",
+        )
+    if not row.validation_passed or not row.test_passed:
+        raise HTTPException(
+            status_code=409,
+            detail="Prompt version must pass validation and offline tests before approval.",
+        )
+
+    now = datetime.now(timezone.utc)
+    row.status = "approved"
+    row.approved_by = current_admin.id
+    row.approved_at = now
+    record_audit_event(
+        db,
+        actor_user_id=current_admin.id,
+        action="prompt.approved",
+        entity_type="prompt_version",
+        entity_id=row.id,
+        metadata={"style_key": row.style_key, "version": row.version},
+    )
+    db.commit()
+    db.refresh(row)
+    return _serialize_prompt_version(row)
+
+
+@router.post("/prompts/versions/{version_id}/publish", response_model=PromptVersionItem)
+def publish_prompt_version_endpoint(
+    version_id: str,
+    _: None = Depends(require_origin_check),
+    current_admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    try:
+        target, previous_version_id = publish_prompt_version(
+            db,
+            version_id=version_id,
+            actor_user_id=current_admin.id,
+        )
+    except PromptLifecycleError as err:
+        db.rollback()
+        raise HTTPException(status_code=err.status_code, detail=err.detail) from err
+
+    record_audit_event(
+        db,
+        actor_user_id=current_admin.id,
+        action="prompt.published",
+        entity_type="prompt_version",
+        entity_id=target.id,
+        metadata={
+            "style_key": target.style_key,
+            "version": target.version,
+            "previous_version_id": previous_version_id,
+        },
+    )
+    db.commit()
+    db.refresh(target)
+    return _serialize_prompt_version(target)
+
+
+@router.post("/prompts/versions/{version_id}/rollback", response_model=PromptVersionItem)
+def rollback_prompt_version_endpoint(
+    version_id: str,
+    _: None = Depends(require_origin_check),
+    current_admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    try:
+        target, previous_version_id = rollback_prompt_version(
+            db,
+            version_id=version_id,
+            actor_user_id=current_admin.id,
+        )
+    except PromptLifecycleError as err:
+        db.rollback()
+        raise HTTPException(status_code=err.status_code, detail=err.detail) from err
+
+    record_audit_event(
+        db,
+        actor_user_id=current_admin.id,
+        action="prompt.rolled_back",
+        entity_type="prompt_version",
+        entity_id=target.id,
+        metadata={
+            "style_key": target.style_key,
+            "version": target.version,
+            "previous_version_id": previous_version_id,
+        },
+    )
+    db.commit()
+    db.refresh(target)
+    return _serialize_prompt_version(target)

@@ -63,9 +63,10 @@
   - **Phase D — Leads & Profiles (`Implemented`):** `/api/admin/leads*`, `/admin/leads`, `/admin/leads/[id]` exist; **route-level tests for `/api/admin/leads*` are missing**.
   - **Phase E — Handoffs & Overview Analytics (`Partial`):** `handoff_requests` (`POST /api/conversations/{id}/handoff`, `/api/admin/handoffs*`, `/admin/handoffs`) implemented & tested; `/api/admin/overview` and `/admin` dashboard exist, **but `/api/admin/overview` lacks route-level tests**.
   - **ISS-05 — Proposal & Quotation Approval Workflow (`Not Started`):** `proposal_drafts` table, `/api/admin/proposals*`, and `/admin/proposals` (`ADR-003`) do not exist.
-  - **ISS-06 — Live Prompt / Tone Manager (`Partial` — Phase 1 Complete):**
-    - *Phase 1 Implemented:* Migration `014_create_prompt_versions.sql` (`prompt_versions` table + unverified `draft` baseline seeds for `human` v1 & `classic` v1), `PromptVersion` SQLAlchemy model, `CORE_SYSTEM_RULES` + `assemble_system_instruction()` separation in `backend/app/llm_adapter.py`, and `backend/tests/test_prompt_versions.py` (`5` tests).
-    - *Phases 2–4 Not Started:* Prompt API endpoints (`/api/admin/prompts*`), `/admin/prompts` UI (currently disabled `"Prompts & Tone"` `"Soon"` placeholder in `frontend/app/admin/layout.tsx`), and live DB prompt activation/rollback remain unimplemented.
+  - **ISS-06 — Live Prompt / Tone Manager (`Partial` — Phases 1 & 2 Complete):**
+    - *Phase 1 Implemented:* Migration `014_create_prompt_versions.sql` (`prompt_versions` table + unverified `draft` baseline seeds for `human` v1 & `classic` v1), `PromptVersion` SQLAlchemy model, `CORE_SYSTEM_RULES` + `assemble_system_instruction()` separation in `backend/app/llm_adapter.py`, and `backend/tests/test_prompt_versions.py`.
+    - *Phase 2 Implemented:* `backend/app/prompts_manager.py` (active DB resolver `resolve_active_prompt()`, deterministic validation/preview/offline test runner, optional live test gating, `FOR UPDATE` publish/rollback), `/api/admin/prompts*` endpoints in `backend/app/admin_routes.py`, `main.py` live resolution with safe fallback, and `backend/tests/test_prompt_management_api.py`.
+    - *Phase 3–4 Not Started:* `/admin/prompts` UI (currently disabled `"Prompts & Tone"` `"Soon"` placeholder in `frontend/app/admin/layout.tsx`) and final documentation updates remain pending.
   - **ISS-07 — Admin User Management (`Not Started`):** CLI `backend/create_admin.py` exists; `/api/admin/users*` and `/admin/users` UI do not exist.
 
 ### M4 — Security, Privacy & Pre-Launch Hardening *(Critical Launch Gate)*
@@ -127,7 +128,7 @@
 | **ISS-03** | Rate limiting, token caps, and model spending controls | **M4.2** | **Implemented** *(staging/pricing open)* | `011_create_rate_limits_and_ai_usage.sql`, `rate_limit.py`, `usage_controls.py`, `/admin/usage`, `test_rate_limit_and_usage.py` |
 | **ISS-04** | Consent persistence, privacy notice, and data retention/deletion | **M4.3** | **Implemented** *(terms/policy open)* | `012` & `013` migrations, `retention.py`, `/admin/privacy`, `test_privacy_and_retention.py` |
 | **ISS-05** | Commercial proposal & quotation approval workflow (`proposal_drafts` + `/admin/proposals`) | **M3** (Phase E) | **Not Started** | `ADR-003`, `docs/19` |
-| **ISS-06** | Admin live prompt/tone management (`prompt_versions`, `app_settings` + `/admin/prompts`) | **M3** (Phase B) | **Partial** *(Phase 1 only)* | `014_create_prompt_versions.sql`, `PromptVersion`, `CORE_SYSTEM_RULES` + `test_prompt_versions.py`; Phases 2–4 pending |
+| **ISS-06** | Admin live prompt/tone management (`prompt_versions`, `app_settings` + `/admin/prompts`) | **M3** (Phase B) | **Partial** *(Phases 1–2 complete)* | `014`, `prompts_manager.py`, `/api/admin/prompts*`, `test_prompt_versions.py`, `test_prompt_management_api.py`; Phase 3 UI pending |
 | **ISS-07** | Admin user management UI (`/admin/users` + `/api/admin/users`) | **M3** (Phase E) | **Not Started** | `docs/19` (CLI `create_admin.py` only) |
 | **ISS-08** | Frontend automated tests (component + Playwright E2E) | **M5** | **Not Started** | Only `next lint` & `next build` exist today |
 | **ISS-09** | Automated AI evaluation suite (`EVAL-001`–`EVAL-015`) | **M5** | **Not Started** | `docs/13-testing-evaluation.md` |

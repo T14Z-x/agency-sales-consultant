@@ -25,6 +25,7 @@ from app.llm_adapter import (
     generate_reply,
     generate_reply_with_image,
 )
+from app.prompts_manager import resolve_active_prompt
 from app.rate_limit import enforce_rate_limit, get_client_ip
 from app.usage_controls import (
     AISpendingPausedError,
@@ -813,6 +814,7 @@ def send_message(
         website_audit_text=website_audit_text,
     )
 
+    active_prompt = resolve_active_prompt(db)
     visual_summary: str | None = None
     try:
         if image_input is not None:
@@ -825,6 +827,8 @@ def send_message(
                 kwargs["sales_context"] = sales_context
             if "usage_tracker" in reply_sig:
                 kwargs["usage_tracker"] = usage_tracker
+            if active_prompt is not None and "prompt_override" in reply_sig:
+                kwargs["prompt_override"] = active_prompt
             assistant_reply_text, visual_summary = generate_reply_with_image(
                 context_messages,
                 **kwargs,
@@ -836,6 +840,8 @@ def send_message(
                 kwargs["sales_context"] = sales_context
             if "usage_tracker" in reply_sig:
                 kwargs["usage_tracker"] = usage_tracker
+            if active_prompt is not None and "prompt_override" in reply_sig:
+                kwargs["prompt_override"] = active_prompt
             assistant_reply_text = generate_reply(
                 context_messages,
                 **kwargs,
