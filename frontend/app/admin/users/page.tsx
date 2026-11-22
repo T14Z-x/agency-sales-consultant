@@ -1,6 +1,7 @@
 'use client';
 
-import { FormEvent, useCallback, useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import {
   AdminApiError,
   AdminRole,
@@ -12,12 +13,30 @@ import {
 } from '../lib';
 
 export default function AdminUsersPage() {
+  const router = useRouter();
+  const redirectedRef = useRef(false);
+
   const [me, setMe] = useState<AdminUser | null>(null);
   const [users, setUsers] = useState<AdminUserListItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const handleApiError = useCallback(
+    (err: unknown, fallbackMessage: string): boolean => {
+      if (err instanceof AdminApiError && err.status === 401) {
+        if (!redirectedRef.current) {
+          redirectedRef.current = true;
+          router.replace('/admin/login');
+        }
+        return true;
+      }
+      setError(err instanceof AdminApiError ? err.message : fallbackMessage);
+      return false;
+    },
+    [router],
+  );
 
   // Create user form
   const [showCreate, setShowCreate] = useState(false);
@@ -52,13 +71,13 @@ export default function AdminUsersPage() {
       const list = await adminFetch<AdminUserListItem[]>('/api/admin/users');
       setUsers(list);
     } catch (err) {
-      setError(
-        err instanceof AdminApiError ? err.message : 'Failed to load admin users.',
-      );
+      handleApiError(err, 'Failed to load admin users.');
     } finally {
-      setLoading(false);
+      if (!redirectedRef.current) {
+        setLoading(false);
+      }
     }
-  }, []);
+  }, [handleApiError]);
 
   useEffect(() => {
     void loadAll();
@@ -101,11 +120,11 @@ export default function AdminUsersPage() {
       );
       await loadAll();
     } catch (err) {
-      setError(
-        err instanceof AdminApiError ? err.message : 'Failed to create user.',
-      );
+      handleApiError(err, 'Failed to create user.');
     } finally {
-      setBusy(false);
+      if (!redirectedRef.current) {
+        setBusy(false);
+      }
     }
   }
 
@@ -143,12 +162,13 @@ export default function AdminUsersPage() {
       );
       await loadAll();
     } catch (err) {
-      setError(
-        err instanceof AdminApiError ? err.message : 'Failed to update user.',
-      );
-      await loadAll({ preserveError: true });
+      if (!handleApiError(err, 'Failed to update user.')) {
+        await loadAll({ preserveError: true });
+      }
     } finally {
-      setBusy(false);
+      if (!redirectedRef.current) {
+        setBusy(false);
+      }
     }
   }
 
@@ -181,16 +201,18 @@ export default function AdminUsersPage() {
       );
       await loadAll();
     } catch (err) {
-      setError(
-        err instanceof AdminApiError ? err.message : 'Failed to update user status.',
-      );
-      await loadAll({ preserveError: true });
+      if (!handleApiError(err, 'Failed to update user status.')) {
+        await loadAll({ preserveError: true });
+      }
     } finally {
-      setBusy(false);
+      if (!redirectedRef.current) {
+        setBusy(false);
+      }
     }
   }
 
   function openResetPassword(target: AdminUserListItem) {
+    if (target.id === me?.id) return;
     setEditingUser(null);
     setResetUser(target);
     setResetTempPassword('');
@@ -236,16 +258,16 @@ export default function AdminUsersPage() {
       );
       await loadAll();
     } catch (err) {
-      setError(
-        err instanceof AdminApiError ? err.message : 'Failed to reset password.',
-      );
+      handleApiError(err, 'Failed to reset password.');
     } finally {
-      setBusy(false);
+      if (!redirectedRef.current) {
+        setBusy(false);
+      }
     }
   }
 
   async function handleRevokeSessions(target: AdminUserListItem) {
-    if (busy) return;
+    if (busy || target.id === me?.id) return;
     if (
       !window.confirm(
         `Revoke all active sessions for ${target.email}? They will need to sign in again.`,
@@ -266,11 +288,11 @@ export default function AdminUsersPage() {
       );
       await loadAll();
     } catch (err) {
-      setError(
-        err instanceof AdminApiError ? err.message : 'Failed to revoke sessions.',
-      );
+      handleApiError(err, 'Failed to revoke sessions.');
     } finally {
-      setBusy(false);
+      if (!redirectedRef.current) {
+        setBusy(false);
+      }
     }
   }
 
@@ -637,16 +659,26 @@ export default function AdminUsersPage() {
                           </button>
                           <button
                             className="admin-btn"
-                            disabled={busy}
+                            disabled={busy || isSelf}
                             onClick={() => openResetPassword(u)}
+                            title={
+                              isSelf
+                                ? 'You cannot reset your own temporary password from this page.'
+                                : undefined
+                            }
                             type="button"
                           >
                             Reset Password
                           </button>
                           <button
                             className="admin-btn"
-                            disabled={busy || u.active_session_count === 0}
+                            disabled={busy || isSelf || u.active_session_count === 0}
                             onClick={() => void handleRevokeSessions(u)}
+                            title={
+                              isSelf
+                                ? 'You cannot revoke your own active session from this page.'
+                                : undefined
+                            }
                             type="button"
                           >
                             Revoke Sessions
@@ -655,11 +687,21 @@ export default function AdminUsersPage() {
                             className={`admin-btn ${u.is_active ? 'danger' : 'primary'}`}
                             disabled={busy || (isSelf && u.is_active)}
                             onClick={() => void handleToggleActive(u)}
+                            title={
+                              isSelf && u.is_active
+                                ? 'You cannot deactivate your own account.'
+                                : undefined
+                            }
                             type="button"
                           >
                             {u.is_active ? 'Deactivate' : 'Activate'}
                           </button>
                         </div>
+                        {isSelf && (
+                          <div className="admin-muted" style={{ fontSize: '0.74rem', marginTop: 6 }}>
+                            Self password reset, session revocation, and deactivation are disabled here.
+                          </div>
+                        )}
                       </td>
                     </tr>
                   );
