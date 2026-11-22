@@ -13,12 +13,17 @@ __pycache__/
 htmlcov/
 
 # Node
-frontend/node_modules/
-frontend/.next/
-frontend/.next-dev/
-frontend/out/
-frontend/coverage/
-frontend/npm-debug.log*
+node_modules/
+**/node_modules/
+.next/
+**/.next/
+.next-dev/
+**/.next-dev/
+out/
+**/out/
+coverage/
+**/coverage/
+npm-debug.log*
 
 # Environment
 .env
