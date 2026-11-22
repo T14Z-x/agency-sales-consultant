@@ -1,122 +1,145 @@
 # 26 — Master Milestone Tracker
 
 **Date:** 2026-11-22<br>
-**Canonical Source of Truth:** Based on [`docs/22-project-audit-report.md`](22-project-audit-report.md), actual migrations (`001`–`009`), backend/frontend code, and test evidence.<br>
+**Branch:** `feature/m3-admin-operations` (HEAD `183ebd8`)<br>
+**Stable Checkpoint Tag:** `v0.4.0` (commit `c9be46f` on `main`)<br>
+**Canonical Source of Truth:** Audited directly against `backend/` (`migrations/001`–`013`, `app/`, `tests/`), `frontend/app/`, `.github/workflows/ci.yml`, `.env.example`, and [`docs/22-project-audit-report.md`](22-project-audit-report.md).<br>
 **Preserved ADRs:** `ADR-001` (agency first), `ADR-002` (website chat first), `ADR-003` (human approval for commercial commitments), `ADR-005` (hosted-first hybrid), `ADR-007` (Gemini adapter), `ADR-008` (local image storage + visual summary).
 
-**Status Vocabulary:**
-- `planned`: documented/scoped, not yet built.
-- `implemented`: code/migrations exist, but full acceptance criteria or end-to-end verification remain incomplete.
-- `verified`: implemented and backed by passing automated tests (or explicit human review where required).
+## Status Definitions
+
+- **Verified:** Implemented, acceptance criteria satisfied, and supported by successful relevant tests or verification.
+- **Implemented:** Functionality exists, but complete verification is outstanding.
+- **Partial:** Some required functionality exists, but acceptance criteria remain incomplete.
+- **Not Started:** No meaningful implementation exists.
+- **Blocked:** Cannot proceed because of an unresolved dependency.
+- **Deferred:** Intentionally postponed to a later phase.
 
 ---
 
 ## 1. Milestone Overview
 
-| Milestone | Name | Status | Blocking Dependencies |
+| Milestone | Name | Status | Summary / Blocking Dependencies |
 |---|---|---|---|
-| **M1** | Foundation & Bilingual Multimodal Chat | `verified` (local prototype) | None |
-| **M2** | Multi-Division Sales Intelligence | `implemented` (needs service approvals + eval) | M1; owner approval of draft services in `/admin/services` |
-| **M3** | Knowledge, Handoffs & Admin Operations | `implemented` (partial — Phase B & remaining E `planned`) | M1, M2 |
-| **M4** | Security, Privacy & Pre-Launch Hardening | `implemented` *(M4.1–M4.3 locally verified; staging concurrency, Gemini pricing & provider terms remain)* | M1–M3 |
-| **M5** | Evaluation & Multilingual Quality Gate | `planned` | M2 (approved services), M3 (approved knowledge) |
-| **M6** | Production Deployment & Embeddable Widget | `planned` | **Blocked on M4 and M5** |
+| **M1** | Foundation & Bilingual Multimodal Chat | **Verified** *(local prototype)* | Core chat, persistence, Gemini adapter, and UI verified locally; fluent Bangla/Banglish quality gate tracked in M5 (`ISS-10`). |
+| **M2** | Multi-Division Sales Intelligence | **Partial** | Core extraction, scoring, matching, and URL audit implemented & unit-tested; seeded services remain `draft` pending owner approval, and `EVAL-011` contradiction detection is missing. |
+| **M3** | Knowledge, Handoffs & Admin Operations | **Partial** | Phases A & C verified; Phase D & handoffs implemented; `/api/admin/leads*` + `/api/admin/overview` lack route tests; `ISS-05`, `ISS-06` (inspection/plan only), and `ISS-07` are **Not Started**. |
+| **M4** | Security, Privacy & Pre-Launch Hardening | **Partial** | M4.1–M4.3 implemented and locally verified (68 backend tests), including all 3 M4.3 security review remediations; production prerequisites remain (pricing, staging concurrency, provider terms, retention policy). |
+| **M5** | Evaluation & Multilingual Quality Gate | **Not Started** | No `EVAL-001`–`EVAL-015` suite, no frontend unit/E2E tests, no fluent-speaker Bangla/Banglish eval, no latency/cost baselines. |
+| **M6** | Production Deployment & Embeddable Widget | **Blocked** | Blocked on M4 production prerequisites and M5. Only local dev `postgres` compose and CI build checks exist. |
 
 ---
 
 ## 2. Detailed Milestone Breakdown
 
 ### M1 — Foundation & Bilingual Multimodal Chat
-- **Status:** `verified` (local prototype; not production-ready)
+- **Status:** **Verified** *(local prototype; not production-ready)*
 - **Requirements:** `FR-001`, `FR-005`, `FR-015`, `FR-022` (partial), `NFR-001`, `NFR-007`, `ADR-007`, `ADR-008`
 - **Migrations:** `001`–`004`
-- **Acceptance Criteria & Verification:**
-  - PostgreSQL persistence for conversations, ordered messages, idempotent `client_message_id`, language preference (`auto`/`en`/`bn`), and 1-per-message image attachments (`test_main.py`).
-  - Google Gemini adapter (`gemini-3.1-flash-lite`, `store=False`) with schema validation, timeout handling, repeat repair, and vision summary (`test_llm_adapter.py`).
-  - Visitor chat UI (`frontend/app/page.tsx`) with light/dark theme, Markdown rendering, recent-chat resumption, and image lightbox (`next lint` + `next build` pass).
+- **Evidence & Verification:**
+  - PostgreSQL persistence for conversations, ordered messages, idempotent `client_message_id`, language preference (`auto`/`en`/`bn`), and 1-per-message image attachments (`backend/tests/test_main.py`: 15 tests pass).
+  - Google Gemini adapter (`gemini-3.1-flash-lite`, `store=False`) with schema validation, timeout handling, repeat repair, and vision summary (`backend/tests/test_llm_adapter.py`: 10 tests pass).
+  - Visitor chat UI (`frontend/app/page.tsx`) with sage-paper light mode / dark mode, Markdown rendering, recent-chat resumption, and image lightbox (`next lint` + `next build` pass).
 
 ### M2 — Multi-Division Sales Intelligence
-- **Status:** `implemented` (code & unit tests exist; business approvals & AI evaluation pending)
+- **Status:** **Partial**
 - **Requirements:** `FR-002`–`FR-013`, `FR-026`, `NFR-010`, `Q-004`
 - **Migrations:** `006`, `007`, `008`
-- **Implemented:**
+- **Implemented & Tested:**
   - `service_catalog` across 4 divisions (`brand-creative`, `digital-growth`, `tech-products`, `ai-automation`), seeded in `draft` status.
-  - Evidence-backed `profile_facts`, `leads`, `lead_notes`, safe merge protecting operator-confirmed facts, separate `fit`/`intent`/`readiness` scoring, and deterministic multi-service matching (`test_sales_intelligence.py`).
-  - Live Website URL Audit (`backend/app/url_audit.py`) with SSRF protection, 5s timeout, and 512 KB cap (`test_url_audit.py`).
-- **Remaining Acceptance Criteria:**
-  - Owner reviews and approves active services in `/admin/services` (draft services are never recommended).
-  - Add profile contradiction/conflict detection (`EVAL-011`).
+  - Evidence-backed `profile_facts`, `leads`, `lead_notes`, safe merge protecting operator-confirmed facts, separate `fit`/`intent`/`readiness` scoring, and deterministic multi-service matching (`backend/tests/test_sales_intelligence.py`: 8 tests pass).
+  - Live Website URL Audit (`backend/app/url_audit.py`) with SSRF protection, 5s timeout, and 512 KB cap (`backend/tests/test_url_audit.py`: 4 tests pass).
+- **Incomplete Acceptance Criteria:**
+  - Business owner has not yet reviewed and approved active services in `/admin/services` (draft services are excluded from recommendations).
+  - Profile contradiction/conflict detection (`EVAL-011`) is not implemented.
 
 ### M3 — Knowledge, Handoffs & Admin Operations
-- **Status:** `implemented` (Phases A, C, D, partial E) / `planned` (Phase B, remaining E)
+- **Status:** **Partial**
 - **Requirements:** `FR-014`, `FR-017`, `FR-018`, `FR-023`, `ADR-003`
-- **Migrations:** `005`, `009` (future `010+` for `app_settings` and `proposal_drafts`)
-- **Implemented:**
-  - Argon2 cookie auth, `admin`/`operator` RBAC, audit logging (`test_admin.py`).
-  - `knowledge_documents` (strictly `approved` + `customer_facing` retrieval) and `handoff_requests` (`POST /api/conversations/{id}/handoff` + `/admin/handoffs`).
-  - Admin UI: `/admin`, `/admin/conversations`, `/admin/leads`, `/admin/services`, `/admin/knowledge`, `/admin/handoffs`, `/admin/audit`.
-- **Remaining Acceptance Criteria:**
-  - Implement Phase B: Live Prompt / Tone Manager (`app_settings` + `/admin/prompts`).
-  - Implement Phase E: `proposal_drafts` commercial approval workflow (`ADR-003`) and `/admin/users` account management.
-  - Add route-level tests for `/api/admin/leads*` and `/api/admin/overview`.
+- **Migrations:** `005`, `009` *(planned `014+` for Phase B / remaining Phase E)*
+- **Component Status:**
+  - **Phase A — Admin Auth, Audit & Conversations (`Verified`):** Argon2 cookie auth, `admin`/`operator` RBAC, CSRF origin check, `audit_logs`, `/admin/conversations`, `/admin/conversations/[id]`, `/admin/audit` (`backend/tests/test_admin.py`: 4 tests pass).
+  - **Phase C — Service Catalogue & Knowledge Management (`Verified`):** `service_catalog` and `knowledge_documents` (strictly `approved` + `customer_facing` retrieval), `/admin/services`, `/admin/knowledge` (`test_sales_intelligence.py` passes).
+  - **Phase D — Leads & Profiles (`Implemented`):** `/api/admin/leads*`, `/admin/leads`, `/admin/leads/[id]` exist; **route-level tests for `/api/admin/leads*` are missing**.
+  - **Phase E — Handoffs & Overview Analytics (`Partial`):** `handoff_requests` (`POST /api/conversations/{id}/handoff`, `/api/admin/handoffs*`, `/admin/handoffs`) implemented & tested; `/api/admin/overview` and `/admin` dashboard exist, **but `/api/admin/overview` lacks route-level tests**.
+  - **ISS-05 — Proposal & Quotation Approval Workflow (`Not Started`):** `proposal_drafts` table, `/api/admin/proposals*`, and `/admin/proposals` (`ADR-003`) do not exist.
+  - **ISS-06 — Live Prompt / Tone Manager (`Partial` — Phase 1 Complete):**
+    - *Phase 1 Implemented:* Migration `014_create_prompt_versions.sql` (`prompt_versions` table + unverified `draft` baseline seeds for `human` v1 & `classic` v1), `PromptVersion` SQLAlchemy model, `CORE_SYSTEM_RULES` + `assemble_system_instruction()` separation in `backend/app/llm_adapter.py`, and `backend/tests/test_prompt_versions.py` (`5` tests).
+    - *Phases 2–4 Not Started:* Prompt API endpoints (`/api/admin/prompts*`), `/admin/prompts` UI (currently disabled `"Prompts & Tone"` `"Soon"` placeholder in `frontend/app/admin/layout.tsx`), and live DB prompt activation/rollback remain unimplemented.
+  - **ISS-07 — Admin User Management (`Not Started`):** CLI `backend/create_admin.py` exists; `/api/admin/users*` and `/admin/users` UI do not exist.
 
 ### M4 — Security, Privacy & Pre-Launch Hardening *(Critical Launch Gate)*
-- **Status:** `implemented` (M4.1, M4.2, and M4.3 locally verified; production prerequisites remain before launch)
+- **Status:** **Partial** *(local controls implemented & locally tested; production/staging gates remain)*
 - **Requirements:** `FR-016`, `NFR-002`–`NFR-006`, `NFR-008`, `docs/12-security-privacy.md`
 - **Dependencies:** M1–M3
-- **Completed:**
-  - **M4.1 — Visitor Conversation Authentication (`verified`):** Migration `010_create_visitor_sessions.sql`, `backend/app/visitor_auth.py`, `HttpOnly` `SameSite=lax` `visitor_session` cookie with SHA-256 DB hashing, strict ownership checks, uniform `404` non-disclosure, origin allowlist checks without wildcard `*`, explicit revocation, atomic session rotation, and `credentials: 'include'` in `frontend/app/page.tsx` (`test_visitor_auth.py` passes).
-  - **M4.2 — Rate Limiting & AI Spending Controls (`verified`):** Migration `011_create_rate_limits_and_ai_usage.sql`, `backend/app/rate_limit.py` (atomic PostgreSQL counters, `429 Retry-After`, trusted proxy `X-Forwarded-For` handling), `backend/app/usage_controls.py` (serialized budget guard, `ai_usage_logs` reservations & lease recovery, fail-closed token pricing validation, emergency AI pause, per-message & per-session call caps), `llm_adapter.py` usage tracking across extraction/reply/vision/repair, `/api/admin/ai-usage/*` + `/admin/usage` UI, and frontend `429`/`503` handling (`test_rate_limit_and_usage.py` passes).
-  - **M4.3 — Consent, Privacy Notice & Data Retention (`verified`):** Migrations `012_create_consent_and_privacy.sql` & `013_create_storage_deletion_jobs.sql`, `backend/app/retention.py`, English/Bangla AI & Privacy notice, enforced `chat_ai_processing` withdrawal, explicit follow-up consent on handoff, visitor JSON export, conditional self-service deletion, complete admin conversation/lead deletion, durable `storage_deletion_jobs` retry queue, strict `open`-only privacy-request transitions (`409` otherwise), `/admin/privacy` UI, and dry-run/executable retention cleanup (`test_privacy_and_retention.py` + backend pytest + `next lint` & `next build` pass).
-- **Remaining Production Prerequisites:**
-  - **M4.2 production prerequisites:** Configure verified Gemini token pricing (`LLM_INPUT_COST_PER_1M_TOKENS`, `LLM_OUTPUT_COST_PER_1M_TOKENS`) and complete PostgreSQL staging concurrency validation for `ai_budget_guard` row locking.
-  - Provider data-processing terms reviewed and approved before sending real prospect data.
-  - Policy decision on automated scheduler vs manual `/admin/privacy` retention runs and retention windows for leads/audit logs.
+- **Sub-milestone Status:**
+  - **M4.1 — Visitor Conversation Authentication (`ISS-02`) — Verified *(locally)*:** Migration `010_create_visitor_sessions.sql`, `backend/app/visitor_auth.py`, `HttpOnly` `SameSite=lax` `visitor_session` cookie with SHA-256 DB hashing, strict ownership checks, uniform `404` non-disclosure, origin allowlist checks without wildcard `*`, explicit revocation, atomic session rotation, and `credentials: 'include'` (`backend/tests/test_visitor_auth.py`: 10 tests pass).
+  - **M4.2 — Rate Limiting & AI Spending Controls (`ISS-03`) — Implemented *(locally tested; production gates open)*:** Migration `011_create_rate_limits_and_ai_usage.sql`, `backend/app/rate_limit.py` (atomic PostgreSQL counters, `429 Retry-After`, trusted proxy handling), `backend/app/usage_controls.py` (serialized `ai_budget_guard`, `ai_usage_logs` reservations & lease recovery, fail-closed token pricing validation, emergency AI pause, per-message & per-session call caps), `llm_adapter.py` usage tracking, `/api/admin/ai-usage/*`, and `/admin/usage` UI (`backend/tests/test_rate_limit_and_usage.py`: 6 tests pass).
+  - **M4.3 — Consent, Privacy Notice & Data Retention (`ISS-04`) — Implemented *(locally tested; review remediations complete; policy/terms gates open)*:** Migrations `012_create_consent_and_privacy.sql` & `013_create_storage_deletion_jobs.sql`, `backend/app/retention.py`, English/Bangla AI & Privacy notice, explicit follow-up consent on handoff, visitor JSON export, conditional self-service deletion, complete admin conversation/lead deletion, `/admin/privacy` UI, and dry-run/executable retention cleanup (`backend/tests/test_privacy_and_retention.py`: 6 tests pass).
+    - **Independent M4.3 Security Review Remediations (all 3 implemented & tested):**
+      1. *AI-processing consent withdrawal enforcement:* `is_ai_processing_consent_withdrawn()` / `AIConsentWithdrawnError` enforced in `llm_adapter.py` before every provider call and in `main.py` (`403 ai_consent_withdrawn`, preserving user message, re-grantable, independent of `contact_follow_up`), plus frontend toggle/re-enable UI.
+      2. *Durable, retryable file deletions:* `storage_deletion_jobs` table (`013`) + `enqueue_storage_deletion_jobs()` / `process_storage_deletion_jobs()` isolating per-file errors and retrying on retention runs without exposing raw storage paths.
+      3. *Strict `open`-only privacy-request transitions:* `with_for_update()` row lock and `409 Conflict` guard on non-`open` (`completed`/`rejected`) requests in `admin_routes.py`.
+- **Remaining M4 Production Prerequisites (Must Close Before Launch):**
+  - **Local dev override:** Local `.env` currently sets `AI_SPENDING_PROTECTION_ENABLED=false` for development convenience; production must keep spending protection enabled (`true`).
+  - **Verified Gemini pricing:** `LLM_INPUT_COST_PER_1M_TOKENS` and `LLM_OUTPUT_COST_PER_1M_TOKENS` are unset in `.env` / `.env.example` and must be configured with verified Google Gemini tier rates.
+  - **PostgreSQL staging concurrency validation:** `ai_budget_guard` `FOR UPDATE` row locking and rate-limit counters have been tested on SQLite/in-process concurrency (`test_concurrent_budget_reservations_cannot_overspend`) and require staging PostgreSQL concurrency validation.
+  - **Provider data-processing terms:** Review and approve Google Gemini API data-processing/privacy terms (`ADR-007`) before sending real prospect data.
+  - **Retention policy decisions:** Confirm automated scheduler vs manual `/admin/privacy` retention runs and finalize retention windows for leads and audit logs.
 
 ### M5 — Evaluation & Multilingual Quality Gate
-- **Status:** `planned`
+- **Status:** **Not Started**
 - **Requirements:** `FR-015`, `FR-022`, `docs/13-testing-evaluation.md`
 - **Dependencies:** M2 (approved services), M3 (approved knowledge)
-- **Acceptance Criteria:**
-  - Automated `EVAL-001`–`EVAL-015` scenario suite (no fabricated pricing/commitments, prompt-injection resistance, uncertainty handling).
-  - Fluent-speaker human evaluation of Bangla, Banglish, and English conversations.
-  - Frontend automated tests (unit/component and Playwright E2E smoke suite).
-  - Measured p50/p95 latency, error rate, and token cost baselines.
+- **Audit Findings (Absent):**
+  - Automated `EVAL-001`–`EVAL-015` scenario suite (`ISS-09`) does not exist.
+  - Fluent-speaker human evaluation of Bangla, Banglish, and English responses (`ISS-10`) has not been performed.
+  - Frontend automated tests (`ISS-08` — component or Playwright E2E) do not exist (`frontend/package.json` defines only `dev`, `build`, `start`, `lint`).
+  - Measured p50/p95 latency, error rate, and token cost baselines do not exist.
 
 ### M6 — Production Deployment & Embeddable Widget
-- **Status:** `planned`
+- **Status:** **Blocked** *(blocked on M4 production prerequisites and M5 quality gate)*
 - **Requirements:** `FR-001`, `NFR-008`–`NFR-010`, `docs/09-system-architecture.md`, `docs/17-full-functionality-checklist.md`
-- **Dependencies:** **M4 and M5 must pass first**
-- **Acceptance Criteria:**
-  - Production Docker deployment with HTTPS/TLS, separate staging/production environments, PostgreSQL backups + verified restore drill, and operational monitoring/alerting.
-  - Embeddable website chat loader restricted to registered site IDs/domains.
+- **Audit Findings:**
+  - **Present (Dev/CI only):** `docker-compose.yml` (local `postgres:16-alpine` container only) and `.github/workflows/ci.yml` (CI backend pytest + frontend build).
+  - **Absent:** Production `Dockerfile`s, HTTPS/TLS termination, separate staging/production environments, PostgreSQL backup & verified restore drill, structured monitoring/alerting, and embeddable website chat widget loader restricted to registered site IDs/domains (`ISS-11`).
 
 ---
 
-## 3. Outstanding Issues & Tracking Register
+## 3. Git & Verification Context
 
-All items below are **tracked for future work** (not implemented during documentation reconciliation):
-
-| ID | Outstanding Issue | Target Milestone | Source / Notes |
-|---|---|---|---|
-| **ISS-01** | Duplicate routes in `backend/app/admin_routes.py` (`/knowledge/{doc_id}*` and `/handoffs*` defined twice) | **M3** (`resolved` / `verified`) | Removed misplaced duplicate block (`test_no_duplicate_api_routes_registered` + knowledge/handoff regression tests pass) |
-| **ISS-02** | Visitor conversation endpoint authentication (currently UUID-only access on `/api/conversations/{id}*`) | **M4.1** (`resolved` / `verified`) | `010_create_visitor_sessions.sql`, `visitor_auth.py`, `test_visitor_auth.py` (54 backend tests + frontend lint/build pass) |
-| **ISS-03** | Rate limiting, token caps, and model spending controls | **M4.2** (`resolved` / `verified`) | `011_create_rate_limits_and_ai_usage.sql`, `rate_limit.py`, `usage_controls.py`, `/admin/usage`, `test_rate_limit_and_usage.py` (62 backend tests + frontend lint/build pass) |
-| **ISS-04** | Consent persistence (`consent_records`), privacy notice, and data retention/deletion automation | **M4.3** (`resolved` / `verified`) | `012_create_consent_and_privacy.sql`, `retention.py`, `/admin/privacy`, `test_privacy_and_retention.py` (66 backend tests + frontend lint/build pass) |
-| **ISS-05** | Commercial proposal & quotation approval workflow (`proposal_drafts` table + `/admin/proposals`) | **M3** (Phase E) | `ADR-003`, `docs/19` |
-| **ISS-06** | Admin live prompt/tone management (`app_settings` + `/admin/prompts`) | **M3** (Phase B) | `docs/19` |
-| **ISS-07** | Admin user management UI (`/admin/users` + `/api/admin/users`) | **M3** (Phase E) | `docs/19` |
-| **ISS-08** | Frontend automated tests (component + Playwright E2E) | **M5** | Only `next lint` & `next build` exist today |
-| **ISS-09** | Automated AI evaluation suite (`EVAL-001`–`EVAL-015`) | **M5** | `docs/13-testing-evaluation.md` |
-| **ISS-10** | Bangla & Banglish live response quality evaluation with fluent speakers | **M5** | `FR-022`, `milestone.md` |
-| **ISS-11** | Production deployment topology, TLS, structured monitoring, and PostgreSQL backup/restore strategy | **M6** | `docs/09`, `docs/12` |
+- **Current Development Branch:** `feature/m3-admin-operations` (latest inspected commit prior to tracker update: `183ebd8`)
+- **Stable Checkpoint Tag:** `v0.4.0` (`c9be46f` on `main`)
+- **CI Workflow (`.github/workflows/ci.yml`):** Runs `python -m pytest -q` (backend) and `npm run build` (frontend) on `main` pushes/PRs. *(Note: `test_privacy_and_retention.py` was updated on `main`/`c9be46f` to record `AIUsageLog` deterministically when `LLM_API_KEY` is unset in CI.)*
+- **Latest Observed Local Verification (on `feature/m3-admin-operations`):**
+  - `cd backend && LLM_API_KEY="" /home/gaziasifimtiaz/miniforge3/bin/python -m pytest -q` → **68 passed, 762 warnings in 12.25s** (`test_admin.py`: 4, `test_llm_adapter.py`: 10, `test_main.py`: 15, `test_privacy_and_retention.py`: 6, `test_rate_limit_and_usage.py`: 6, `test_sales_intelligence.py`: 8, `test_url_audit.py`: 4, `test_visitor_auth.py`: 10 — note: 63 functions + 5 parametrized cases = 68 collected tests).
+  - `npm --prefix frontend run lint` → **passed** (`No ESLint warnings or errors`).
+  - `npm --prefix frontend run build` → **passed** (`14/14` routes built).
 
 ---
 
-## 4. Explicitly Deferred (Post-Launch / Phase 7)
+## 4. Outstanding Issues & Tracking Register
 
-- Multi-agency SaaS tenancy and billing (`FR-025`, `ADR-001`)
-- WhatsApp and Email channel adapters (`FR-024`, `ADR-002`)
-- Calendar booking and CRM integrations (`FR-019`, `FR-020`)
-- pgvector semantic RAG (`docs/08-knowledge-base-rag.md`)
-- LangGraph workflow migration and Ollama local model routing (`AGENTS.md`, `ADR-005`)
+| ID | Outstanding Issue | Target Milestone | Status | Source / Notes |
+|---|---|---|---|---|
+| **ISS-01** | Duplicate routes in `backend/app/admin_routes.py` | **M3** | **Verified** | Removed duplicate block (`test_no_duplicate_api_routes_registered` passes) |
+| **ISS-02** | Visitor conversation endpoint authentication | **M4.1** | **Verified** *(local)* | `010_create_visitor_sessions.sql`, `visitor_auth.py`, `test_visitor_auth.py` |
+| **ISS-03** | Rate limiting, token caps, and model spending controls | **M4.2** | **Implemented** *(staging/pricing open)* | `011_create_rate_limits_and_ai_usage.sql`, `rate_limit.py`, `usage_controls.py`, `/admin/usage`, `test_rate_limit_and_usage.py` |
+| **ISS-04** | Consent persistence, privacy notice, and data retention/deletion | **M4.3** | **Implemented** *(terms/policy open)* | `012` & `013` migrations, `retention.py`, `/admin/privacy`, `test_privacy_and_retention.py` |
+| **ISS-05** | Commercial proposal & quotation approval workflow (`proposal_drafts` + `/admin/proposals`) | **M3** (Phase E) | **Not Started** | `ADR-003`, `docs/19` |
+| **ISS-06** | Admin live prompt/tone management (`prompt_versions`, `app_settings` + `/admin/prompts`) | **M3** (Phase B) | **Partial** *(Phase 1 only)* | `014_create_prompt_versions.sql`, `PromptVersion`, `CORE_SYSTEM_RULES` + `test_prompt_versions.py`; Phases 2–4 pending |
+| **ISS-07** | Admin user management UI (`/admin/users` + `/api/admin/users`) | **M3** (Phase E) | **Not Started** | `docs/19` (CLI `create_admin.py` only) |
+| **ISS-08** | Frontend automated tests (component + Playwright E2E) | **M5** | **Not Started** | Only `next lint` & `next build` exist today |
+| **ISS-09** | Automated AI evaluation suite (`EVAL-001`–`EVAL-015`) | **M5** | **Not Started** | `docs/13-testing-evaluation.md` |
+| **ISS-10** | Bangla & Banglish live response quality evaluation with fluent speakers | **M5** | **Not Started** | `FR-022`, `milestone.md` |
+| **ISS-11** | Production deployment topology, TLS, monitoring, backups, and embeddable widget | **M6** | **Blocked** | `docs/09`, `docs/12` (blocked on M4 & M5) |
+
+---
+
+## 5. Explicitly Deferred (Post-Launch / Phase 7)
+
+- Multi-agency SaaS tenancy and billing (`FR-025`, `ADR-001`) — **Deferred**
+- WhatsApp and Email channel adapters (`FR-024`, `ADR-002`) — **Deferred**
+- Calendar booking and CRM integrations (`FR-019`, `FR-020`) — **Deferred**
+- pgvector semantic RAG (`docs/08-knowledge-base-rag.md`) — **Deferred**
+- LangGraph workflow migration and Ollama local model routing (`AGENTS.md`, `ADR-005`) — **Deferred**
