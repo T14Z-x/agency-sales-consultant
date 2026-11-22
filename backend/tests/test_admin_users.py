@@ -377,3 +377,115 @@ def test_last_active_admin_protected_under_concurrent_demotion(tmp_path: Path):
         assert len(active_admins) == 1
 
     engine.dispose()
+
+
+def test_must_change_password_blocks_protected_endpoints_until_changed(users_env):
+    # Unauthenticated remains rejected
+    with TestClient(app) as anon:
+        assert anon.get("/api/admin/auth/me").status_code == 401
+        assert anon.get("/api/admin/overview").status_code == 401
+        assert anon.get("/api/admin/users").status_code == 401
+
+    with TestClient(app) as admin:
+        admin.post(
+            "/api/admin/auth/login",
+            json={"email": "admin@agency.local", "password": "SuperSecureAdmin123!"},
+        )
+        # Ordinary admin with must_change_password=False retains access
+        assert admin.get("/api/admin/users").status_code == 200
+
+        # Provision a new admin and a new operator (both start with must_change_password=True)
+        res_a = admin.post(
+            "/api/admin/users",
+            json={
+                "email": "tempadmin@agency.local",
+                "full_name": "Temp Admin",
+                "role": "admin",
+                "temporary_password": "TempPassword123!",
+            },
+        )
+        assert res_a.status_code == 201
+        res_o = admin.post(
+            "/api/admin/users",
+            json={
+                "email": "tempop@agency.local",
+                "full_name": "Temp Operator",
+                "role": "operator",
+                "temporary_password": "TempPassword123!",
+            },
+        )
+        assert res_o.status_code == 201
+
+    # Ordinary operator with must_change_password=False retains operator access
+    with TestClient(app) as op:
+        op.post(
+            "/api/admin/auth/login",
+            json={"email": "sales@agency.local", "password": "SuperSecureSales123!"},
+        )
+        assert op.get("/api/admin/overview").status_code == 200
+        assert op.get("/api/admin/users").status_code == 403
+
+    # Temp admin with must_change_password=True is blocked from operator & admin routes
+    with TestClient(app) as temp_admin:
+        temp_admin.post(
+            "/api/admin/auth/login",
+            json={"email": "tempadmin@agency.local", "password": "TempPassword123!"},
+        )
+        ov = temp_admin.get("/api/admin/overview")
+        assert ov.status_code == 403
+        assert ov.json()["detail"]["code"] == "password_change_required"
+
+        convs = temp_admin.get("/api/admin/conversations")
+        assert convs.status_code == 403
+        assert convs.json()["detail"]["code"] == "password_change_required"
+
+        users_res = temp_admin.get("/api/admin/users")
+        assert users_res.status_code == 403
+        assert users_res.json()["detail"]["code"] == "password_change_required"
+
+        audit_res = temp_admin.get("/api/admin/audit-logs")
+        assert audit_res.status_code == 403
+        assert audit_res.json()["detail"]["code"] == "password_change_required"
+
+        # /auth/me and /auth/logout remain accessible
+        me_res = temp_admin.get("/api/admin/auth/me")
+        assert me_res.status_code == 200
+        assert me_res.json()["must_change_password"] is True
+        assert temp_admin.post("/api/admin/auth/logout").status_code == 200
+
+        # Log back in, change password, and verify same session now accesses admin routes
+        temp_admin.post(
+            "/api/admin/auth/login",
+            json={"email": "tempadmin@agency.local", "password": "TempPassword123!"},
+        )
+        cp = temp_admin.post(
+            "/api/admin/auth/change-password",
+            json={
+                "current_password": "TempPassword123!",
+                "new_password": "NewPermanentPassword123!",
+            },
+        )
+        assert cp.status_code == 200
+        assert cp.json()["must_change_password"] is False
+        assert temp_admin.get("/api/admin/overview").status_code == 200
+        assert temp_admin.get("/api/admin/users").status_code == 200
+
+    # Temp operator after changing password accesses operator routes but still 403 on admin routes
+    with TestClient(app) as temp_op:
+        temp_op.post(
+            "/api/admin/auth/login",
+            json={"email": "tempop@agency.local", "password": "TempPassword123!"},
+        )
+        assert temp_op.get("/api/admin/overview").status_code == 403
+        assert (
+            temp_op.post(
+                "/api/admin/auth/change-password",
+                json={
+                    "current_password": "TempPassword123!",
+                    "new_password": "NewOpPassword123!",
+                },
+            ).status_code
+            == 200
+        )
+        assert temp_op.get("/api/admin/overview").status_code == 200
+        assert temp_op.get("/api/admin/users").status_code == 403

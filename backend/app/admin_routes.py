@@ -464,8 +464,8 @@ def admin_logout(
 
 
 @router.get("/auth/me", response_model=AdminUserResponse)
-def admin_me(current_user: AdminUser = Depends(require_operator)):
-    return _serialize_user(current_user)
+def admin_me(session_record: AdminSession = Depends(get_current_admin_session)):
+    return _serialize_user(session_record.user)
 
 
 @router.get("/overview", response_model=AdminOverviewResponse)

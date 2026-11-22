@@ -135,11 +135,23 @@ def get_current_admin_session(
     return session_record
 
 
+def _ensure_password_changed(user: AdminUser) -> None:
+    if user.must_change_password:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "password_change_required",
+                "message": "Password change required before accessing admin endpoints.",
+            },
+        )
+
+
 def require_operator(
     session_record: AdminSession = Depends(get_current_admin_session),
 ) -> AdminUser:
     if session_record.user.role not in {"admin", "operator"}:
         raise HTTPException(status_code=403, detail="Insufficient permissions")
+    _ensure_password_changed(session_record.user)
     return session_record.user
 
 
@@ -148,4 +160,5 @@ def require_admin(
 ) -> AdminUser:
     if session_record.user.role != "admin":
         raise HTTPException(status_code=403, detail="Admin access required")
+    _ensure_password_changed(session_record.user)
     return session_record.user
