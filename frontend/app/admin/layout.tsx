@@ -278,12 +278,16 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
             </Link>
           )}
 
-          <div className="admin-nav-section">Upcoming</div>
-          <button className="admin-nav-link" disabled type="button">
+          <div className="admin-nav-section">Configuration</div>
+          <Link
+            className={`admin-nav-link${
+              pathname.startsWith('/admin/prompts') ? ' active' : ''
+            }`}
+            href="/admin/prompts"
+          >
             <NavIcon name="spark" />
             <span>Prompts &amp; Tone</span>
-            <span className="admin-soon-pill">Soon</span>
-          </button>
+          </Link>
         </nav>
 
         <div className="admin-sidebar-footer">

@@ -374,38 +374,22 @@ def upsert_app_setting(
 
 
 def _acquire_prompt_publish_lock(db: Session) -> None:
-    """Serialize prompt publish/rollback transactions on PostgreSQL, including first publish."""
+    """Serialize prompt publish/rollback transactions across PostgreSQL and SQLite."""
     bind = db.get_bind()
-    if bind is not None and bind.dialect.name == "postgresql":
+    if bind is None:
+        return
+    if bind.dialect.name == "postgresql":
         db.execute(text("SELECT pg_advisory_xact_lock(hashtext('prompt_publish_lock'))"))
+    elif bind.dialect.name == "sqlite" and not db.in_transaction():
+        db.execute(text("BEGIN IMMEDIATE"))
 
 
-def publish_prompt_version(
+def _apply_single_published_transition(
     db: Session,
     *,
-    version_id: str,
+    target: PromptVersion,
     actor_user_id: str,
-) -> tuple[PromptVersion, str | None]:
-    _acquire_prompt_publish_lock(db)
-    target = db.scalar(
-        select(PromptVersion)
-        .where(PromptVersion.id == version_id)
-        .with_for_update()
-    )
-    if target is None:
-        raise PromptLifecycleError(404, "Prompt version not found")
-    if target.status != "approved":
-        raise PromptLifecycleError(
-            409,
-            f"Only approved prompt versions can be published (current status: {target.status}).",
-        )
-    if not target.validation_passed or not target.test_passed:
-        raise PromptLifecycleError(
-            409,
-            "Prompt version must pass validation and testing before publishing.",
-        )
-
-    # Lock active pointer settings and any currently published versions for concurrency safety.
+) -> str | None:
     previous_setting = db.scalar(
         select(AppSetting)
         .where(AppSetting.key == KEY_ACTIVE_PROMPT_VERSION_ID)
@@ -424,6 +408,8 @@ def publish_prompt_version(
     for row in currently_published:
         if row.id != target.id:
             row.status = "archived"
+    # Flush archives before marking target published so partial unique index never trips on valid transitions.
+    db.flush()
 
     target.status = "published"
     target.published_by = actor_user_id
@@ -451,6 +437,39 @@ def publish_prompt_version(
             409,
             "Concurrent prompt publish conflict. Please retry.",
         ) from error
+    return previous_version_id
+
+
+def publish_prompt_version(
+    db: Session,
+    *,
+    version_id: str,
+    actor_user_id: str,
+) -> tuple[PromptVersion, str | None]:
+    _acquire_prompt_publish_lock(db)
+    target = db.scalar(
+        select(PromptVersion)
+        .where(PromptVersion.id == version_id)
+        .with_for_update()
+    )
+    if target is None:
+        raise PromptLifecycleError(404, "Prompt version not found")
+    if target.status != "approved":
+        raise PromptLifecycleError(
+            409,
+            f"Only approved prompt versions can be published (current status: {target.status}).",
+        )
+    if not target.validation_passed or not target.test_passed:
+        raise PromptLifecycleError(
+            409,
+            "Prompt version must pass validation and testing before publishing.",
+        )
+
+    previous_version_id = _apply_single_published_transition(
+        db,
+        target=target,
+        actor_user_id=actor_user_id,
+    )
     return target, previous_version_id
 
 
@@ -479,41 +498,9 @@ def rollback_prompt_version(
             "Target version was never validly published and cannot be used for rollback.",
         )
 
-    previous_setting = db.scalar(
-        select(AppSetting)
-        .where(AppSetting.key == KEY_ACTIVE_PROMPT_VERSION_ID)
-        .with_for_update()
-    )
-    previous_version_id = previous_setting.value if previous_setting else None
-
-    currently_published = list(
-        db.scalars(
-            select(PromptVersion)
-            .where(PromptVersion.status == "published")
-            .with_for_update()
-        ).all()
-    )
-    now = datetime.now(timezone.utc)
-    for row in currently_published:
-        if row.id != target.id:
-            row.status = "archived"
-
-    target.status = "published"
-    target.published_by = actor_user_id
-    target.published_at = now
-
-    upsert_app_setting(
+    previous_version_id = _apply_single_published_transition(
         db,
-        key=KEY_ACTIVE_PROMPT_STYLE,
-        value=target.style_key,
-        user_id=actor_user_id,
-        now=now,
-    )
-    upsert_app_setting(
-        db,
-        key=KEY_ACTIVE_PROMPT_VERSION_ID,
-        value=target.id,
-        user_id=actor_user_id,
-        now=now,
+        target=target,
+        actor_user_id=actor_user_id,
     )
     return target, previous_version_id

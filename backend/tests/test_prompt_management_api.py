@@ -23,6 +23,7 @@ from app.prompts_manager import (
     KEY_ACTIVE_PROMPT_VERSION_ID,
     publish_prompt_version,
     resolve_active_prompt,
+    rollback_prompt_version,
 )
 
 
@@ -612,3 +613,172 @@ def test_fallback_logging_overview_visibility_and_core_rules_preserved(
         assert ov2.json()["fallback_active"] is False
         assert ov2.json()["fallback_reason"] is None
         assert ov2.json()["active_version_id"] == "pub-valid-1"
+
+
+def test_partial_unique_index_and_concurrent_publish_and_rollback(tmp_path: Path):
+    from datetime import datetime, timezone
+
+    db_file = tmp_path / "concurrent_prompts_full.db"
+    engine = create_engine(
+        f"sqlite:///{db_file}",
+        connect_args={"check_same_thread": False, "timeout": 30},
+    )
+    Base.metadata.create_all(bind=engine)
+    SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+    with SessionLocal() as db:
+        db.add(
+            AdminUser(
+                id="admin-1",
+                email="admin@agency.local",
+                password_hash=hash_password("SuperSecureAdmin123!"),
+                full_name="Admin",
+                role="admin",
+                is_active=True,
+            )
+        )
+        # 1) Partial unique index rejects two published rows for the same style_key
+        db.add(
+            PromptVersion(
+                id="dup-pub-1",
+                style_key="classic",
+                version=1,
+                title="Classic 1",
+                tone_instruction="Tone 1.",
+                language_auto="Auto.",
+                language_en="EN.",
+                language_bn="BN.",
+                status="published",
+                validation_passed=True,
+                test_passed=True,
+                published_at=datetime.now(timezone.utc),
+            )
+        )
+        db.commit()
+        db.add(
+            PromptVersion(
+                id="dup-pub-2",
+                style_key="classic",
+                version=2,
+                title="Classic 2",
+                tone_instruction="Tone 2.",
+                language_auto="Auto.",
+                language_en="EN.",
+                language_bn="BN.",
+                status="published",
+                validation_passed=True,
+                test_passed=True,
+                published_at=datetime.now(timezone.utc),
+            )
+        )
+        with pytest.raises(IntegrityError):
+            db.commit()
+        db.rollback()
+
+        # 2) Concurrent publish when a published version already exists (human v1 published, v2 & v3 race)
+        db.add(
+            PromptVersion(
+                id="h-v1",
+                style_key="human",
+                version=1,
+                title="Human v1",
+                tone_instruction="Tone 1.",
+                language_auto="Auto.",
+                language_en="EN.",
+                language_bn="BN.",
+                status="published",
+                validation_passed=True,
+                test_passed=True,
+                published_at=datetime.now(timezone.utc),
+            )
+        )
+        for idx in (2, 3):
+            db.add(
+                PromptVersion(
+                    id=f"h-v{idx}",
+                    style_key="human",
+                    version=idx,
+                    title=f"Human v{idx}",
+                    tone_instruction=f"Tone {idx}.",
+                    language_auto="Auto.",
+                    language_en="EN.",
+                    language_bn="BN.",
+                    status="approved",
+                    validation_passed=True,
+                    test_passed=True,
+                )
+            )
+        db.commit()
+
+    def pub_worker(vid: str):
+        with SessionLocal() as db:
+            try:
+                publish_prompt_version(db, version_id=vid, actor_user_id="admin-1")
+                db.commit()
+                return "ok"
+            except Exception as err:
+                db.rollback()
+                return f"err:{type(err).__name__}"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        res_pub = list(pool.map(pub_worker, ["h-v2", "h-v3"]))
+    assert "ok" in res_pub
+
+    with SessionLocal() as db:
+        human_published = list(
+            db.scalars(
+                select(PromptVersion).where(
+                    PromptVersion.style_key == "human",
+                    PromptVersion.status == "published",
+                )
+            ).all()
+        )
+        assert len(human_published) == 1
+        ptr = db.get(AppSetting, KEY_ACTIVE_PROMPT_VERSION_ID)
+        assert ptr is not None and ptr.value == human_published[0].id
+
+        # 3) Concurrent rollback to h-v1 vs publish of h-v4
+        db.add(
+            PromptVersion(
+                id="h-v4",
+                style_key="human",
+                version=4,
+                title="Human v4",
+                tone_instruction="Tone 4.",
+                language_auto="Auto.",
+                language_en="EN.",
+                language_bn="BN.",
+                status="approved",
+                validation_passed=True,
+                test_passed=True,
+            )
+        )
+        db.commit()
+
+    def rb_worker():
+        with SessionLocal() as db:
+            try:
+                rollback_prompt_version(db, version_id="h-v1", actor_user_id="admin-1")
+                db.commit()
+                return "ok"
+            except Exception as err:
+                db.rollback()
+                return f"err:{type(err).__name__}"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(rb_worker)
+        f2 = pool.submit(pub_worker, "h-v4")
+        res_mix = [f1.result(), f2.result()]
+    assert "ok" in res_mix
+
+    with SessionLocal() as db:
+        all_published = list(
+            db.scalars(
+                select(PromptVersion).where(PromptVersion.status == "published")
+            ).all()
+        )
+        assert len(all_published) == 1
+        ptr = db.get(AppSetting, KEY_ACTIVE_PROMPT_VERSION_ID)
+        assert ptr is not None and ptr.value == all_published[0].id
+
+    engine.dispose()

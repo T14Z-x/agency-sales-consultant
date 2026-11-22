@@ -9,12 +9,14 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     String,
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -614,6 +616,13 @@ class PromptVersion(Base):
     __tablename__ = "prompt_versions"
     __table_args__ = (
         UniqueConstraint("style_key", "version", name="uq_prompt_versions_style_version"),
+        Index(
+            "uq_prompt_versions_one_published_per_style",
+            "style_key",
+            unique=True,
+            sqlite_where=text("status = 'published'"),
+            postgresql_where=text("status = 'published'"),
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
