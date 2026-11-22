@@ -16,7 +16,8 @@ An AI-powered consultative sales system for a multi-division creative, digital m
 This repository includes a working local development prototype backed by PostgreSQL, FastAPI, Next.js, and Google Gemini. See [`milestone.md`](milestone.md) and [`docs/21-whats-new-today.md`](docs/21-whats-new-today.md) for verified progress, remaining work, and limitations. Continued LLM use requires a local `LLM_API_KEY`.
 
 **Implemented capabilities (development prototype):**
-- **Visitor Chat (`/`):** Light and dark themes, bilingual support (`Auto` / English / Bangla / Banglish), drag-and-drop/paste image sharing (`PNG`, `JPEG`, `WebP`, max 5 MB) with Gemini vision analysis, 4-division starter prompts (*Brand & Design*, *Growth & Marketing*, *Web, Apps & CRM*, *AI & Automation*), and an inline callback/handoff contact form.
+- **Visitor Chat (`/`):** Light and dark themes, bilingual support (`Auto` / English / Bangla / Banglish), drag-and-drop/paste image sharing (`PNG`, `JPEG`, `WebP`, max 5 MB) with Gemini vision analysis, 4-division starter cards (*Brand & Design*, *Growth & Marketing*, *Web, Apps & CRM*, *AI & Automation*), Markdown reply rendering, local recent-chat resumption, and an always-accessible callback/handoff contact form.
+- **Live Website URL Audit:** Safe, SSRF-protected live inspection of prospect-shared URLs (`backend/app/url_audit.py`) extracting UX, SEO, mobile viewport, CTA, and platform hints as untrusted context.
 - **Sales Intelligence:** Automatic evidence-backed customer profile extraction, separate `Fit` / `Intent` / `Readiness` qualification, deterministic multi-service matching against **approved** services only, and grounded retrieval from **approved** customer-facing knowledge docs.
 - **Prompt Presets (`prompts/`):** Switchable tone presets (`human.md` / `classic.md` via `LLM_PROMPT_STYLE` in `.env`).
 - **Admin & Operator Console (`/admin`):** Role-based (`admin` / `operator`) console with Overview charts, Conversations & Uploaded Images viewer, Leads & Profiles fact review, Service Catalogue approval, Knowledge Base approval, Human Handoff queue, and Audit Log.
@@ -89,7 +90,7 @@ GitHub Actions runs the backend test suite and builds the frontend on pushes and
 
 ## GitHub repository
 
-The local Git branch is `main` and its `origin` is configured as `https://github.com/t14z-x/agency-sales-consultant.git`. This workspace has not been committed or pushed. Create an empty GitHub repository at that URL, then push after reviewing the files and selecting a license.
+The local Git branch is `main` and its `origin` is configured as `https://github.com/t14z-x/agency-sales-consultant.git`. Recent commits are pushed to `origin/main`; keep `.env` and `uploads/` local and untracked.
 
 ## License
 
@@ -113,7 +114,7 @@ The product and technical specifications remain the canonical blueprint. Impleme
 
 ## Proposed initial baseline
 
-- Product: AI-powered sales consultant for a website development agency.
+- Product: AI-powered sales consultant for a multi-division creative, digital marketing, software, and AI agency (Brand & Creative, Digital Growth, Technology & Digital Products, AI & Automation).
 - Initial channel: website chat.
 - Frontend: Next.js + TypeScript.
 - Backend: Python + FastAPI.
@@ -151,7 +152,10 @@ These are proposed defaults, not immutable requirements. See the open decisions 
 | `docs/18-rebuild-guide.md` | Step-by-step guide to rebuild the current prototype from the starter documentation |
 | `docs/19-admin-dashboard-plan.md` | Phased implementation plan for the Admin & Operator Dashboard (`/admin`) |
 | `docs/20-sora-studio-expansion-plan.md` | Plan to expand the consultant across all 4 agency divisions |
-| `docs/21-whats-new-today.md` | Summary of today's updates (Service Catalogue, Profile Extraction, Multi-Division UI) in English and Bangla |
+| `docs/21-whats-new-today.md` | Summary of multi-division updates (Service Catalogue, Profile Extraction, Knowledge & Handoffs) in English and Bangla |
+| `docs/22-project-audit-report.md` | Repository audit and documentation reconciliation report |
+| `docs/26-master-milestone-tracker.md` | Master 6-milestone tracker, dependencies, acceptance criteria, and outstanding issues |
+| `docs/Services_and_Capabilities_v1.md` | Working draft of the 4-division agency service catalogue and commercial rules |
 | `docs/decisions/architecture-decisions.md` | Decisions, assumptions and unresolved questions |
 | `ai-instructions/*` | AI coding context and engineering rules |
 | `.github/skills/image-understanding/SKILL.md` | Copilot guidance for implementing and verifying image understanding |

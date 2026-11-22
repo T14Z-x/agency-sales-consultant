@@ -1,6 +1,6 @@
 # Instructions for AI Coding Agents
 
-You are assisting with the implementation of an AI-powered sales consultant for a website development agency.
+You are assisting with the implementation of an AI-powered sales consultant for a multi-division creative, digital marketing, software, and AI agency (Brand & Creative, Digital Growth, Technology & Digital Products, and AI & Automation).
 
 ## 1. Mandatory context
 
@@ -15,7 +15,7 @@ The `docs/` directory is the canonical product and technical specification. If c
 
 ## 2. Product intent
 
-This is not a generic FAQ chatbot. It is a consultative sales system that understands a prospect's business, discovers needs and constraints, maintains a structured customer profile, recommends suitable website services, qualifies leads, prepares sales handoffs and supports conversion.
+This is not a generic FAQ chatbot. It is a consultative sales system that understands a prospect's business, discovers needs and constraints, maintains a structured customer profile, recommends suitable approved services across the agency's divisions, qualifies leads, prepares sales handoffs and supports conversion.
 
 The system should understand before recommending. It should ask one useful question at a time and avoid interrogating the prospect.
 

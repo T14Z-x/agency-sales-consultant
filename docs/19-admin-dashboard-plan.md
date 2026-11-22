@@ -1,6 +1,6 @@
 # 19 — Admin & Operator Dashboard Implementation Plan
 
-**Status:** Phase A implemented and locally verified; Phases B–E remain planned.<br>
+**Status:** Phases A, C, D, and partial E (handoffs + overview analytics) are implemented; Phase B (live prompt editor) and remaining Phase E (`proposal_drafts`, `/admin/users`) remain planned.<br>
 **Related requirements:** `FR-017`, `FR-018`, `FR-023`, `ADR-001`, `ADR-003`, `docs/11-api-specification.md`, `docs/12-security-privacy.md`, `docs/17-full-functionality-checklist.md`<br>
 **Scope boundary:** Single-agency admin/operator workspace inside the existing Next.js + FastAPI + PostgreSQL stack. Multi-agency SaaS tenant administration remains out of scope (`ADR-001`).
 
@@ -38,29 +38,18 @@
 
 ## 3. Database Schema & Migrations
 
-All schema changes use numbered, idempotent SQL migrations in `backend/migrations/` (never `create_all` in production).
+All schema changes use numbered, idempotent SQL migrations in `backend/migrations/` (never `create_all` in production). Existing migrations `005`–`009` are the source of truth; do not renumber them.
 
-### Phase A — `005_create_admin_auth_and_audit.sql`
-- **`admin_users`**: `id VARCHAR(64) PK`, `email VARCHAR(255) UNIQUE NOT NULL`, `password_hash TEXT NOT NULL`, `full_name VARCHAR(255) NOT NULL`, `role VARCHAR(16) NOT NULL CHECK (role IN ('admin', 'operator'))`, `is_active BOOLEAN NOT NULL DEFAULT TRUE`, `created_at TIMESTAMPTZ`, `last_login_at TIMESTAMPTZ`.
-- **`admin_sessions`**: `id VARCHAR(64) PK`, `user_id VARCHAR(64) FK -> admin_users(id) ON DELETE CASCADE`, `token_hash VARCHAR(64) UNIQUE NOT NULL`, `expires_at TIMESTAMPTZ NOT NULL`, `revoked_at TIMESTAMPTZ`, `created_at TIMESTAMPTZ`.
-- **`audit_logs`**: `id VARCHAR(64) PK`, `actor_user_id VARCHAR(64) FK -> admin_users(id) ON DELETE SET NULL`, `action VARCHAR(64) NOT NULL`, `entity_type VARCHAR(64) NOT NULL`, `entity_id VARCHAR(64) NOT NULL`, `metadata_json JSONB`, `created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`.
+### Implemented Migrations (`005`–`009`)
+- **`005_create_admin_auth_and_audit.sql` (Implemented — Phase A):** `admin_users`, `admin_sessions`, `audit_logs`.
+- **`006_create_service_catalog.sql` (Implemented — Phase C):** `service_catalog` (seeded with 9 initial draft services).
+- **`007_create_leads_and_profiles.sql` (Implemented — Phase D):** `leads`, `profile_facts`, `lead_notes`.
+- **`008_expand_service_catalog_divisions.sql` (Implemented — Phase C / Multi-Division):** adds `division`, `deliverables_json`, `engagement_models_json`, `requires_discovery` to `service_catalog`, `recommended_services_json` and `requires_technical_review` to `leads`, and seeds 15 multi-division draft services.
+- **`009_create_knowledge_and_handoffs.sql` (Implemented — Phase C & partial E):** `knowledge_documents` (seeded with 4 draft policy/process docs) and `handoff_requests`.
 
-### Phase B — `006_create_app_settings.sql`
-- **`app_settings`**: `key VARCHAR(64) PK`, `value TEXT NOT NULL`, `updated_by VARCHAR(64) FK -> admin_users(id)`, `updated_at TIMESTAMPTZ`.
-  - Stores runtime-switchable settings such as `active_prompt_style` (overrides `.env` `LLM_PROMPT_STYLE` without restarting `uvicorn`).
-
-### Phase C — `007_create_service_catalog_and_knowledge.sql`
-- **`service_catalog`**: `id VARCHAR(64) PK`, `slug VARCHAR(64) UNIQUE NOT NULL`, `name VARCHAR(160) NOT NULL`, `description TEXT NOT NULL`, `capabilities_json JSONB NOT NULL`, `exclusions_json JSONB NOT NULL`, `approval_status VARCHAR(24) NOT NULL DEFAULT 'draft'` (`draft`, `approved`, `archived`), `version INTEGER NOT NULL DEFAULT 1`, `approved_by VARCHAR(64) FK`, `approved_at TIMESTAMPTZ`, `updated_at TIMESTAMPTZ`.
-- **`knowledge_documents`**: `id VARCHAR(64) PK`, `title VARCHAR(255) NOT NULL`, `category VARCHAR(64) NOT NULL` (`faq`, `process`, `policy`, `portfolio`, `agency_profile`), `audience VARCHAR(32) NOT NULL DEFAULT 'customer_facing'` (`customer_facing`, `internal_only`), `content TEXT NOT NULL`, `approval_status VARCHAR(24) NOT NULL DEFAULT 'draft'`, `approved_by VARCHAR(64) FK`, `approved_at TIMESTAMPTZ`, `updated_at TIMESTAMPTZ`.
-
-### Phase D — `008_create_leads_and_profiles.sql`
-- **`leads`**: `id VARCHAR(64) PK`, `conversation_id VARCHAR(64) UNIQUE FK -> conversations(id) ON DELETE SET NULL`, `contact_name`, `contact_email`, `contact_phone`, `company_name`, `stage VARCHAR(32)` (`new`, `discovery`, `qualified`, `handoff`, `won`, `lost`), `fit_level`, `intent_level`, `readiness_level`, `assigned_to VARCHAR(64) FK`, `created_at`, `updated_at`.
-- **`profile_facts`**: `id VARCHAR(64) PK`, `lead_id VARCHAR(64) FK -> leads(id) ON DELETE CASCADE`, `field_name VARCHAR(64) NOT NULL`, `value_text TEXT NOT NULL`, `evidence_message_id VARCHAR(64) FK -> messages(id) ON DELETE SET NULL`, `source VARCHAR(24) NOT NULL` (`conversation`, `operator`, `system`), `confidence REAL`, `confirmation_status VARCHAR(24) NOT NULL DEFAULT 'unconfirmed'` (`unconfirmed`, `confirmed`, `corrected`, `rejected`), `updated_by VARCHAR(64) FK`, `updated_at TIMESTAMPTZ`.
-- **`lead_notes`**: `id VARCHAR(64) PK`, `lead_id VARCHAR(64) FK`, `author_user_id VARCHAR(64) FK`, `body TEXT NOT NULL`, `created_at TIMESTAMPTZ`.
-
-### Phase E — `009_create_handoffs_and_approvals.sql`
-- **`handoff_requests`**: `id VARCHAR(64) PK`, `conversation_id VARCHAR(64) FK`, `lead_id VARCHAR(64) FK`, `reason VARCHAR(64) NOT NULL`, `status VARCHAR(24) NOT NULL DEFAULT 'open'` (`open`, `in_progress`, `resolved`), `assigned_to VARCHAR(64) FK`, `resolution_note TEXT`, `created_at`, `resolved_at TIMESTAMPTZ`.
-- **`proposal_drafts`**: `id VARCHAR(64) PK`, `lead_id VARCHAR(64) FK`, `version INTEGER NOT NULL`, `scope_summary TEXT NOT NULL`, `commercial_terms_json JSONB`, `status VARCHAR(24) NOT NULL DEFAULT 'draft'` (`draft`, `approved`, `superseded`), `approved_by VARCHAR(64) FK`, `approved_at TIMESTAMPTZ`, `created_at TIMESTAMPTZ`.
+### Planned Future Migrations (`010+`)
+- **Phase B (Live Prompt / Tone Manager — Planned):** `app_settings` (`key VARCHAR(64) PK`, `value TEXT NOT NULL`, `updated_by VARCHAR(64) FK -> admin_users(id)`, `updated_at TIMESTAMPTZ`) for runtime `active_prompt_style`.
+- **Phase E (Commercial Proposal Approvals — Planned):** `proposal_drafts` (`id VARCHAR(64) PK`, `lead_id VARCHAR(64) FK`, `version INTEGER NOT NULL`, `scope_summary TEXT NOT NULL`, `commercial_terms_json JSONB`, `status VARCHAR(24) NOT NULL DEFAULT 'draft'`, `approved_by VARCHAR(64) FK`, `approved_at TIMESTAMPTZ`, `created_at TIMESTAMPTZ`).
 
 ---
 

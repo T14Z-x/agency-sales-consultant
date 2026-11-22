@@ -386,7 +386,7 @@ be treated as separate costs:
 
 ### Outcomes and guarantees
 
-Sora Studio should describe the work it will perform and the measurable
+The agency should describe the work it will perform and the measurable
 objectives it will pursue. It should not guarantee specific sales,
 revenue, search rankings, advertising performance or business growth
 where those outcomes depend on factors outside its control.
@@ -404,7 +404,7 @@ project, clients may need to provide:
 -   Feedback and approvals within agreed timelines
 -   A designated decision-maker or project contact
 
-Sora Studio should identify required inputs during onboarding and
+The agency should identify required inputs during onboarding and
 maintain a clear communication and approval process throughout delivery.
 
 ## 8. Service Catalogue Summary
@@ -449,7 +449,7 @@ and AI.**
   ----------------------------------- -----------------------------------
   Document                            Services & Capabilities
 
-  Brand                               Sora Studio
+  Brand                               Unconfirmed (keep neutral/configurable in product)
 
   Version                             1.0
 
@@ -469,3 +469,6 @@ each listed service is currently deliverable by the team, define the
 exact scope and exclusions, and remove or label services that are still
 in development. This document describes the proposed service portfolio;
 it is not a price list, service-level agreement or guarantee of results.
+In the current application database (migrations `006` and `008`), seeded
+services start in `draft` status and are not recommended to prospects
+until explicitly marked `approved` in `/admin/services`.

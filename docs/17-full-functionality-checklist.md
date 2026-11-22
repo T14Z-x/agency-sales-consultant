@@ -19,22 +19,22 @@ Status key: `[x]` reported complete, `[~]` implemented but validation remains, `
 - [x] Backend tests and frontend production-build verification are reported in `milestone.md`.
 - [ ] Production deployment, public-site widget, and production safeguards are not complete.
 
-## Milestone 2 — Build the consultative sales workflow
+## Milestone 2 — Build the consultative sales workflow (Multi-Division)
 
-**Requirements:** FR-002–FR-013, FR-022, NFR-010
+**Requirements:** FR-002–FR-013, FR-022, FR-026, NFR-010
 
-- [ ] Confirm and approve the agency profile, service catalogue, service scope and exclusions, and escalation contact.
-- [ ] Define typed workflow state for intent, discovery, profile, recommendation, readiness and escalation.
-- [ ] Extract prospect facts with evidence, confidence, source and confirmation status.
-- [ ] Merge profile updates safely; flag contradictions and honor prospect corrections.
-- [ ] Select the next useful discovery question from known information; avoid repeated questions and interrogations.
-- [ ] Add deterministic service matching with evidence, assumptions, uncertainty and technical-review flags.
-- [ ] Keep profile completeness, lead fit, purchase intent, readiness and recommendation confidence distinct.
-- [ ] Keep commercial rules deterministic: no invented prices, discounts, delivery dates or commitments.
+- [ ] Confirm and approve the agency profile, service catalogue (all 24 seeded services in `006`/`008` start as `draft`), service scope and exclusions, and escalation contact.
+- [~] Define typed workflow state for intent, discovery, profile, recommendation, readiness and escalation (`backend/app/sales_intelligence.py` uses deterministic Python stages; LangGraph workflow is deferred).
+- [x] Extract prospect facts with evidence, confidence, source and confirmation status (`extract_profile_facts`, `profile_facts`, verified in `test_sales_intelligence.py`).
+- [~] Merge profile updates safely and honor operator corrections (`upsert_lead_and_merge_facts` protects operator-confirmed facts; explicit contradiction flagging `EVAL-011` remains open).
+- [~] Select the next useful discovery question from known information (`missing_info_json` fed to prompt; requires `EVAL-*` evaluation for one-question-at-a-time adherence).
+- [x] Add deterministic multi-division service matching against approved services only, with technical-review flags (`recompute_lead_intelligence`, verified in `test_sales_intelligence.py`).
+- [x] Keep profile completeness, lead fit, purchase intent, readiness and recommendation confidence distinct.
+- [x] Keep commercial rules deterministic: no invented prices, discounts, delivery dates or commitments (`prompts/*.md` + backend rules).
+- [x] Add Live Website URL Audit (`backend/app/url_audit.py`) with SSRF protection, timeout, and size cap (4 unit tests pass with `httpx.MockTransport`).
 - [~] Add conversation language preference, automatic language matching and a visitor override. Language preference is stored per conversation and the chat has Auto/Bangla/English controls.
-- [~] Add model instructions for Bangla script, Banglish, English and mixed-language conversations, and disable specific service claims/recommendations until approved agency knowledge is supplied. Real model quality still needs fluent-speaker evaluation.
-- [x] Add focused tests for language preference and prompt policy; all 18 backend tests pass and the frontend production build succeeds. Live language quality still needs fluent-speaker evaluation.
-- [ ] Add profile, recommendation and complete workflow tests.
+- [~] Add model instructions for Bangla script, Banglish, English and mixed-language conversations. Real model quality still needs fluent-speaker evaluation.
+- [x] Backend suite (`44 passed` across `test_main.py`, `test_llm_adapter.py`, `test_admin.py`, `test_sales_intelligence.py`, `test_url_audit.py`), `next lint`, and `next build` pass. Live language quality still needs fluent-speaker evaluation.
 
 **Exit criteria**
 
@@ -47,14 +47,14 @@ Status key: `[x]` reported complete, `[~]` implemented but validation remains, `
 
 **Requirements:** FR-014, FR-017–FR-018; Q-004
 
-- [ ] Inventory agency materials and mark each item's owner, audience, freshness, permission and approval status.
-- [ ] Approve customer-facing service descriptions, FAQs, process, portfolio/case studies and policies.
-- [ ] Exclude confidential, outdated or unapproved claims from customer-facing answers.
-- [ ] Add source-aware retrieval or structured lookup for approved knowledge; use vector search only if evaluation shows it is needed.
-- [ ] Build a protected operator view for reviewing conversations, profiles, recommendations and handoff status.
-- [ ] Allow authorized operators to correct facts and record important changes.
-- [ ] Connect a real human-handoff destination and report accurately whether a request was received or accepted.
-- [ ] Record authorized commercial approvals with approver, time, content version and audit event.
+- [~] Inventory agency materials and mark each item's owner, audience, freshness, permission and approval status (`knowledge_documents` table seeded with 4 `draft` policy/process docs; agency materials still need review and approval).
+- [ ] Approve customer-facing service descriptions, FAQs, process, portfolio/case studies and policies in `/admin/services` and `/admin/knowledge`.
+- [x] Exclude `draft`, `archived`, and `internal_only` knowledge from customer-facing retrieval (`retrieve_approved_knowledge`, verified in `test_sales_intelligence.py`).
+- [x] Add structured lookup for approved knowledge (keyword matching in `sales_intelligence.py`; vector search deferred until justified).
+- [x] Build a protected operator view (`/admin`, `/admin/conversations`, `/admin/leads`, `/admin/services`, `/admin/knowledge`, `/admin/handoffs`, `/admin/audit`) with Argon2 auth and RBAC (`test_admin.py`).
+- [x] Allow authorized operators to confirm, correct, or reject facts and record audit events (`PATCH /api/admin/leads/{id}/facts/{fact_id}`, `audit_logs`).
+- [x] Connect a real human-handoff queue (`handoff_requests` + `POST /api/conversations/{id}/handoff` + `/admin/handoffs`) without falsely claiming a human has accepted.
+- [ ] Add live prompt/tone editor (`/admin/prompts`), user management (`/admin/users`), and `proposal_drafts` commercial approval workflow (`ADR-003`), plus clean up duplicate routes in `backend/app/admin_routes.py`.
 
 **Exit criteria**
 

@@ -17,6 +17,8 @@ VALID_WEBP_BYTES = b"RIFF\x24\x00\x00\x00WEBP" + b"\x00" * 24
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "upload_dir", str(tmp_path / "uploads"))
+    monkeypatch.setattr(settings, "llm_input_cost_per_1m_tokens", 0.10)
+    monkeypatch.setattr(settings, "llm_output_cost_per_1m_tokens", 0.40)
     test_engine = create_engine(
         "sqlite://",
         connect_args={"check_same_thread": False},
@@ -206,6 +208,8 @@ def test_repeated_model_reply_is_reported_and_not_stored(client, monkeypatch):
 
 
 def test_missing_conversation_returns_404(client):
+    # Establish a valid visitor session first; missing IDs must still return 404.
+    assert client.post("/api/conversations", json={}).status_code == 200
     response = client.get("/api/conversations/does-not-exist")
 
     assert response.status_code == 404

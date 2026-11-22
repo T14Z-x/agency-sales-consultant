@@ -29,6 +29,7 @@ Priority: `P0` required for MVP, `P1` valuable next, `P2` later. Status is initi
 | FR-023 | P1 | Operator feedback | Operators can mark recommendation/summary quality and correct facts |
 | FR-024 | P2 | Additional channels | WhatsApp/email can connect to the same customer and conversation intelligence |
 | FR-025 | P2 | Multi-agency SaaS | Tenant provisioning, billing and strict data isolation are implemented only if approved |
+| FR-026 | P1 | Live website URL audit | Public HTTP/HTTPS URLs shared in chat are inspected safely (SSRF checks, timeout, size cap) to surface UX/SEO/platform signals as untrusted context; blocked or unreachable URLs are reported honestly without guessing |
 
 ## Non-functional requirements
 

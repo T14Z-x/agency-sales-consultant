@@ -117,6 +117,12 @@ Record actor, action, resource, timestamp, outcome and safe metadata for sensiti
 ### `consent_records`
 Record subject, purpose, channel, state, source, timestamp, policy version and withdrawal.
 
+### Implemented Security & Usage Tables (Migrations `010`–`011`)
+- **`visitor_sessions` (`010`):** `id`, unique `token_hash` (SHA-256), `expires_at`, `revoked_at`, `rotated_from_id`, `created_at` (linked via `conversations.visitor_session_id`).
+- **`app_settings` (`011`):** `key` PK, `value`, `updated_by`, `updated_at` (stores `ai_budget_guard`, `ai_spending_paused`, spend caps, and token pricing overrides).
+- **`rate_limit_counters` & `rate_limit_events` (`011`):** Atomic fixed-window buckets and rejection event log.
+- **`ai_usage_logs` (`011`):** Per-provider-call reservation and completion log (`operation`, `provider`, `model`, `status`, `input_tokens`, `output_tokens`, `total_tokens`, `reserved_cost_usd`, `estimated_cost_usd`, `latency_ms`, `lease_expires_at`, `error_code`, `created_at`, `completed_at`).
+
 ## Relationships
 
 - One contact may have multiple leads over time.

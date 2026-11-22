@@ -10,6 +10,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
+    Numeric,
     String,
     Text,
     UniqueConstraint,
@@ -20,10 +21,38 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.database import Base
 
 
+class VisitorSession(Base):
+    __tablename__ = "visitor_sessions"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    rotated_from_id: Mapped[Optional[str]] = mapped_column(
+        ForeignKey("visitor_sessions.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+    conversations: Mapped[list[Conversation]] = relationship(
+        back_populates="visitor_session",
+    )
+
+
 class Conversation(Base):
     __tablename__ = "conversations"
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, index=True)
+    visitor_session_id: Mapped[Optional[str]] = mapped_column(
+        ForeignKey("visitor_sessions.id", ondelete="SET NULL"),
+        index=True,
+        nullable=True,
+    )
     title: Mapped[str] = mapped_column(String(255), default="New conversation")
     status: Mapped[str] = mapped_column(String(32), default="active")
     preferred_language: Mapped[str] = mapped_column(
@@ -36,6 +65,9 @@ class Conversation(Base):
         DateTime(timezone=True),
         server_default=func.now(),
         nullable=False,
+    )
+    visitor_session: Mapped[Optional[VisitorSession]] = relationship(
+        back_populates="conversations",
     )
     messages: Mapped[list[Message]] = relationship(
         back_populates="conversation",
@@ -405,3 +437,92 @@ class HandoffRequest(Base):
         nullable=True,
     )
     assignee: Mapped[Optional[AdminUser]] = relationship()
+
+
+class AppSetting(Base):
+    __tablename__ = "app_settings"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_by: Mapped[Optional[str]] = mapped_column(
+        ForeignKey("admin_users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+
+class RateLimitCounter(Base):
+    __tablename__ = "rate_limit_counters"
+
+    bucket_key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    hit_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    window_expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        index=True,
+        nullable=False,
+    )
+
+
+class RateLimitEvent(Base):
+    __tablename__ = "rate_limit_events"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    endpoint: Mapped[str] = mapped_column(String(128), nullable=False)
+    scope_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        index=True,
+        nullable=False,
+    )
+
+
+class AIUsageLog(Base):
+    __tablename__ = "ai_usage_logs"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    conversation_id: Mapped[Optional[str]] = mapped_column(
+        ForeignKey("conversations.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    visitor_session_id: Mapped[Optional[str]] = mapped_column(
+        ForeignKey("visitor_sessions.id", ondelete="SET NULL"),
+        index=True,
+        nullable=True,
+    )
+    operation: Mapped[str] = mapped_column(String(32), nullable=False)
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    model: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False)
+    input_tokens: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    output_tokens: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    total_tokens: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    reserved_cost_usd: Mapped[float] = mapped_column(
+        Numeric(12, 6),
+        nullable=False,
+        default=0,
+    )
+    estimated_cost_usd: Mapped[Optional[float]] = mapped_column(
+        Numeric(12, 6),
+        nullable=True,
+    )
+    latency_ms: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    lease_expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+    error_code: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        index=True,
+        nullable=False,
+    )
+    completed_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )

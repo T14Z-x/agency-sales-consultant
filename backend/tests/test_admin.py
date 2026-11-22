@@ -19,6 +19,8 @@ VALID_PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
 @pytest.fixture
 def admin_env(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "upload_dir", str(tmp_path / "uploads"))
+    monkeypatch.setattr(settings, "llm_input_cost_per_1m_tokens", 0.10)
+    monkeypatch.setattr(settings, "llm_output_cost_per_1m_tokens", 0.40)
     test_engine = create_engine(
         "sqlite://",
         connect_args={"check_same_thread": False},

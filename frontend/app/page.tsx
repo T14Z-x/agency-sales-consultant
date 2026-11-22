@@ -731,9 +731,15 @@ export default function Home() {
     setLoadingChatId(id);
     setError(null);
     try {
-      const response = await fetch(`${apiBaseUrl}/api/conversations/${id}`);
+      const response = await fetch(`${apiBaseUrl}/api/conversations/${id}`, {
+        credentials: 'include',
+      });
       if (!response.ok) {
-        if (response.status === 404) {
+        if (
+          response.status === 401 ||
+          response.status === 403 ||
+          response.status === 404
+        ) {
           setRecentChats((current) => {
             const next = current.filter((item) => item.id !== id);
             try {
@@ -746,6 +752,13 @@ export default function Home() {
             }
             return next;
           });
+          if (response.status === 401 || response.status === 403) {
+            throw new Error(
+              interfaceLanguage === 'bn'
+                ? 'এই সেশনের মেয়াদ শেষ হয়ে গেছে। অনুগ্রহ করে নতুন চ্যাট শুরু করুন।'
+                : 'This chat session has expired. Please start a new chat.',
+            );
+          }
         }
         throw new Error(copy.genericError);
       }
@@ -781,11 +794,20 @@ export default function Home() {
     setError(null);
     if (!conversationId) {
       try {
-        const res = await fetch(`${apiBaseUrl}/api/conversations`, {
+        let res = await fetch(`${apiBaseUrl}/api/conversations`, {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ preferred_language: languagePreference }),
         });
+        if (res.status === 401) {
+          res = await fetch(`${apiBaseUrl}/api/conversations`, {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ preferred_language: languagePreference }),
+          });
+        }
         if (!res.ok) throw new Error(copy.startError);
         const created: ConversationResponse = await res.json();
         setConversationId(created.id);
@@ -997,15 +1019,35 @@ export default function Home() {
     try {
       let activeConversationId = conversationId;
       if (!activeConversationId) {
-        const createResponse = await fetch(`${apiBaseUrl}/api/conversations`, {
+        let createResponse = await fetch(`${apiBaseUrl}/api/conversations`, {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             title: 'Website consultation',
             preferred_language: languagePreference,
           }),
         });
+        if (createResponse.status === 401) {
+          createResponse = await fetch(`${apiBaseUrl}/api/conversations`, {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              title: 'Website consultation',
+              preferred_language: languagePreference,
+            }),
+          });
+        }
         if (!createResponse.ok) {
+          if (createResponse.status === 429) {
+            const retryAfter = createResponse.headers.get('Retry-After');
+            throw new Error(
+              interfaceLanguage === 'bn'
+                ? `অনেকগুলো অনুরোধ পাঠানো হয়েছে। অনুগ্রহ করে ${retryAfter ?? 'কিছু'} সেকেন্ড পরে আবার চেষ্টা করুন।`
+                : `Too many requests. Please wait ${retryAfter ?? 'a few'} seconds before trying again.`,
+            );
+          }
           throw new Error(turnCopy.startError);
         }
         const conversation: ConversationResponse = await createResponse.json();
@@ -1022,7 +1064,7 @@ export default function Home() {
         formData.append('file', imageForTurn.file);
         const uploadResponse = await fetch(
           `${apiBaseUrl}/api/conversations/${activeConversationId}/attachments`,
-          { method: 'POST', body: formData },
+          { method: 'POST', body: formData, credentials: 'include' },
         );
         if (!uploadResponse.ok) {
           const uploadError: { detail?: string } = await uploadResponse
@@ -1051,6 +1093,7 @@ export default function Home() {
         `${apiBaseUrl}/api/conversations/${activeConversationId}/messages`,
         {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             client_message_id: clientMessageId,
@@ -1061,6 +1104,14 @@ export default function Home() {
         },
       );
       if (!messageResponse.ok) {
+        if (messageResponse.status === 429) {
+          const retryAfter = messageResponse.headers.get('Retry-After');
+          throw new Error(
+            interfaceLanguage === 'bn'
+              ? `আপনি খুব দ্রুত বার্তা পাঠাচ্ছেন। অনুগ্রহ করে ${retryAfter ?? 'কিছু'} সেকেন্ড অপেক্ষা করে আবার চেষ্টা করুন।`
+              : `You are sending messages too quickly. Please try again in ${retryAfter ?? 'a few'} seconds.`,
+          );
+        }
         const errorBody: { detail?: string | ApiErrorDetail } =
           await messageResponse.json().catch(() => ({}));
         if (typeof errorBody.detail === 'object' && errorBody.detail !== null) {
@@ -1117,6 +1168,7 @@ export default function Home() {
         `${apiBaseUrl}/api/conversations/${conversationId}/handoff`,
         {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             reason: 'human_requested',

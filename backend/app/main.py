@@ -5,10 +5,10 @@ from datetime import datetime, timezone
 from time import perf_counter
 from typing import Literal
 
-from fastapi import Depends, FastAPI, File, HTTPException, Response, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import func, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
 
 from app.admin_auth import allowed_origins_list
@@ -19,10 +19,17 @@ from app.llm_adapter import (
     ImageInput,
     ModelConfigurationError,
     ModelProviderError,
+    ProviderUsageTracker,
     RepeatedReplyError,
     extract_profile_facts,
     generate_reply,
     generate_reply_with_image,
+)
+from app.rate_limit import enforce_rate_limit, get_client_ip
+from app.usage_controls import (
+    AISpendingPausedError,
+    AIUsageControlError,
+    verify_ai_available,
 )
 from app.sales_intelligence import (
     ExtractedField,
@@ -62,6 +69,15 @@ from app.url_audit import (
     extract_first_url,
     format_audit_for_sales_context,
 )
+from app.visitor_auth import (
+    get_or_create_visitor_session,
+    require_owned_conversation,
+    require_visitor_origin_check,
+    require_visitor_session,
+    revoke_visitor_session,
+    rotate_visitor_session,
+)
+from app.models import VisitorSession as VisitorSessionRecord
 
 logger = logging.getLogger(__name__)
 MAX_CONTEXT_MESSAGES = 12
@@ -182,13 +198,84 @@ def _build_context_history(
     return context
 
 
-@app.post("/api/conversations", response_model=Conversation)
-def create_conversation(
-    payload: ConversationCreateRequest,
+@app.post("/api/visitor/session/revoke")
+def revoke_current_visitor_session(
+    request: Request,
+    response: Response,
+    _: None = Depends(require_visitor_origin_check),
+    visitor_session: VisitorSessionRecord = Depends(require_visitor_session),
     db: Session = Depends(get_db),
 ):
+    enforce_rate_limit(
+        db,
+        endpoint="visitor_session_revoke",
+        scope_type="session",
+        scope_id=visitor_session.id,
+        limit=settings.rl_session_auth_limit,
+        window_seconds=settings.rl_session_auth_window_seconds,
+    )
+    enforce_rate_limit(
+        db,
+        endpoint="visitor_session_revoke",
+        scope_type="ip",
+        scope_id=get_client_ip(request),
+        limit=settings.rl_session_auth_limit,
+        window_seconds=settings.rl_session_auth_window_seconds,
+    )
+    revoke_visitor_session(db, visitor_session, response)
+    db.commit()
+    return {"status": "revoked"}
+
+
+@app.post("/api/visitor/session/rotate")
+def rotate_current_visitor_session(
+    request: Request,
+    response: Response,
+    _: None = Depends(require_visitor_origin_check),
+    visitor_session: VisitorSessionRecord = Depends(require_visitor_session),
+    db: Session = Depends(get_db),
+):
+    enforce_rate_limit(
+        db,
+        endpoint="visitor_session_rotate",
+        scope_type="session",
+        scope_id=visitor_session.id,
+        limit=settings.rl_session_auth_limit,
+        window_seconds=settings.rl_session_auth_window_seconds,
+    )
+    enforce_rate_limit(
+        db,
+        endpoint="visitor_session_rotate",
+        scope_type="ip",
+        scope_id=get_client_ip(request),
+        limit=settings.rl_session_auth_limit,
+        window_seconds=settings.rl_session_auth_window_seconds,
+    )
+    rotate_visitor_session(db, response, visitor_session)
+    db.commit()
+    return {"status": "rotated"}
+
+
+@app.post("/api/conversations", response_model=Conversation)
+def create_conversation(
+    request: Request,
+    payload: ConversationCreateRequest,
+    response: Response,
+    _: None = Depends(require_visitor_origin_check),
+    db: Session = Depends(get_db),
+):
+    enforce_rate_limit(
+        db,
+        endpoint="conversations_create",
+        scope_type="ip",
+        scope_id=get_client_ip(request),
+        limit=settings.rl_conv_create_ip_limit,
+        window_seconds=settings.rl_conv_create_window_seconds,
+    )
+    visitor_session = get_or_create_visitor_session(request, response, db)
     conversation = ConversationRecord(
         id=uuid.uuid4().hex,
+        visitor_session_id=visitor_session.id,
         title=payload.title,
         status="active",
         preferred_language=payload.preferred_language,
@@ -212,7 +299,11 @@ def create_conversation(
 
 
 @app.get("/api/conversations/{conversation_id}", response_model=Conversation)
-def get_conversation(conversation_id: str, db: Session = Depends(get_db)):
+def get_conversation(
+    conversation_id: str,
+    visitor_session: VisitorSessionRecord = Depends(require_visitor_session),
+    db: Session = Depends(get_db),
+):
     statement = (
         select(ConversationRecord)
         .options(
@@ -223,7 +314,11 @@ def get_conversation(conversation_id: str, db: Session = Depends(get_db)):
         .where(ConversationRecord.id == conversation_id)
     )
     conversation = db.execute(statement).scalar_one_or_none()
-    if conversation is None:
+    if (
+        conversation is None
+        or conversation.visitor_session_id is None
+        or conversation.visitor_session_id != visitor_session.id
+    ):
         raise HTTPException(status_code=404, detail="Conversation not found")
     return _serialize_conversation(conversation)
 
@@ -234,13 +329,30 @@ def get_conversation(conversation_id: str, db: Session = Depends(get_db)):
     status_code=201,
 )
 async def upload_attachment(
+    request: Request,
     conversation_id: str,
     file: UploadFile = File(...),
+    _: None = Depends(require_visitor_origin_check),
+    visitor_session: VisitorSessionRecord = Depends(require_visitor_session),
     db: Session = Depends(get_db),
 ):
-    conversation = db.get(ConversationRecord, conversation_id)
-    if conversation is None:
-        raise HTTPException(status_code=404, detail="Conversation not found")
+    require_owned_conversation(conversation_id, visitor_session, db)
+    enforce_rate_limit(
+        db,
+        endpoint="attachments_upload",
+        scope_type="session",
+        scope_id=visitor_session.id,
+        limit=settings.rl_attachment_session_limit,
+        window_seconds=settings.rl_attachment_window_seconds,
+    )
+    enforce_rate_limit(
+        db,
+        endpoint="attachments_upload",
+        scope_type="ip",
+        scope_id=get_client_ip(request),
+        limit=settings.rl_attachment_ip_limit,
+        window_seconds=settings.rl_attachment_window_seconds,
+    )
 
     chunks: list[bytes] = []
     total_bytes = 0
@@ -312,8 +424,10 @@ async def upload_attachment(
 def get_attachment(
     conversation_id: str,
     attachment_id: str,
+    visitor_session: VisitorSessionRecord = Depends(require_visitor_session),
     db: Session = Depends(get_db),
 ):
+    require_owned_conversation(conversation_id, visitor_session, db)
     attachment = db.scalar(
         select(MessageAttachmentRecord).where(
             MessageAttachmentRecord.id == attachment_id,
@@ -343,8 +457,11 @@ def get_attachment(
     response_model=MessageResponse,
 )
 def send_message(
+    request: Request,
     conversation_id: str,
     payload: MessageCreateRequest,
+    _: None = Depends(require_visitor_origin_check),
+    visitor_session: VisitorSessionRecord = Depends(require_visitor_session),
     db: Session = Depends(get_db),
 ):
     trace: list[ProcessingStep] = []
@@ -354,13 +471,28 @@ def send_message(
         "FastAPI validated the incoming message.",
     )
     step_started = perf_counter()
-    conversation = db.execute(
-        select(ConversationRecord)
-        .where(ConversationRecord.id == conversation_id)
-        .with_for_update()
-    ).scalar_one_or_none()
-    if conversation is None:
-        raise HTTPException(status_code=404, detail="Conversation not found")
+    conversation = require_owned_conversation(
+        conversation_id,
+        visitor_session,
+        db,
+        for_update=True,
+    )
+    enforce_rate_limit(
+        db,
+        endpoint="messages_send",
+        scope_type="session",
+        scope_id=visitor_session.id,
+        limit=settings.rl_message_session_limit,
+        window_seconds=settings.rl_message_window_seconds,
+    )
+    enforce_rate_limit(
+        db,
+        endpoint="messages_send",
+        scope_type="ip",
+        scope_id=get_client_ip(request),
+        limit=settings.rl_message_ip_limit,
+        window_seconds=settings.rl_message_window_seconds,
+    )
     _record_processing_step(
         trace,
         "conversation_loaded",
@@ -499,11 +631,76 @@ def send_message(
             started_at=step_started,
         )
 
+    # Persist the visitor's message before AI spending checks or provider calls
+    # so it is never lost if AI is paused, rate-limited, or fails.
+    db.commit()
+
     step_started = perf_counter()
+    try:
+        verify_ai_available(db, visitor_session_id=visitor_session.id)
+    except AISpendingPausedError as error:
+        _record_processing_step(
+            trace,
+            "reply_generated",
+            "AI responses are temporarily paused by an administrator.",
+            status="failed",
+            started_at=step_started,
+        )
+        raise HTTPException(
+            status_code=503,
+            detail=_trace_error(
+                "Our AI consultant is temporarily paused. Your message was saved, and you can still request a callback from our team.",
+                trace,
+            ),
+        ) from error
+    except (AIUsageControlError, SQLAlchemyError) as error:
+        _record_processing_step(
+            trace,
+            "reply_generated",
+            "AI usage controls prevented starting a provider request.",
+            status="failed",
+            started_at=step_started,
+        )
+        raise HTTPException(
+            status_code=503,
+            detail=_trace_error(
+                "Our AI consultant is temporarily unavailable. Your message was saved, and you can request a callback from our team or try again later.",
+                trace,
+            ),
+        ) from error
+
+    usage_tracker = ProviderUsageTracker(
+        db=db,
+        conversation_id=conversation_id,
+        visitor_session_id=visitor_session.id,
+        remaining_calls=settings.ai_max_provider_calls_per_message,
+    )
+
     lead = None
     sales_context: str | None = None
     try:
-        extracted = extract_profile_facts(context_messages)
+        if "usage_tracker" in inspect.signature(extract_profile_facts).parameters:
+            extracted = extract_profile_facts(
+                context_messages,
+                usage_tracker=usage_tracker,
+            )
+        else:
+            extracted = extract_profile_facts(context_messages)
+    except AIUsageControlError as error:
+        _record_processing_step(
+            trace,
+            "reply_generated",
+            "AI usage controls prevented starting a provider request.",
+            status="failed",
+            started_at=step_started,
+        )
+        raise HTTPException(
+            status_code=503,
+            detail=_trace_error(
+                "Our AI consultant is temporarily unavailable. Your message was saved, and you can request a callback from our team or try again later.",
+                trace,
+            ),
+        ) from error
     except ModelProviderError:
         extracted = ExtractedProfileUpdate()
 
@@ -549,31 +746,60 @@ def send_message(
     visual_summary: str | None = None
     try:
         if image_input is not None:
-            if "sales_context" in inspect.signature(generate_reply_with_image).parameters:
-                assistant_reply_text, visual_summary = generate_reply_with_image(
-                    context_messages,
-                    image=image_input,
-                    preferred_language=conversation.preferred_language,
-                    sales_context=sales_context,
-                )
-            else:
-                assistant_reply_text, visual_summary = generate_reply_with_image(
-                    context_messages,
-                    image=image_input,
-                    preferred_language=conversation.preferred_language,
-                )
+            reply_sig = inspect.signature(generate_reply_with_image).parameters
+            kwargs: dict = {
+                "image": image_input,
+                "preferred_language": conversation.preferred_language,
+            }
+            if "sales_context" in reply_sig:
+                kwargs["sales_context"] = sales_context
+            if "usage_tracker" in reply_sig:
+                kwargs["usage_tracker"] = usage_tracker
+            assistant_reply_text, visual_summary = generate_reply_with_image(
+                context_messages,
+                **kwargs,
+            )
         else:
-            if "sales_context" in inspect.signature(generate_reply).parameters:
-                assistant_reply_text = generate_reply(
-                    context_messages,
-                    preferred_language=conversation.preferred_language,
-                    sales_context=sales_context,
-                )
-            else:
-                assistant_reply_text = generate_reply(
-                    context_messages,
-                    preferred_language=conversation.preferred_language,
-                )
+            reply_sig = inspect.signature(generate_reply).parameters
+            kwargs = {"preferred_language": conversation.preferred_language}
+            if "sales_context" in reply_sig:
+                kwargs["sales_context"] = sales_context
+            if "usage_tracker" in reply_sig:
+                kwargs["usage_tracker"] = usage_tracker
+            assistant_reply_text = generate_reply(
+                context_messages,
+                **kwargs,
+            )
+    except AISpendingPausedError as error:
+        _record_processing_step(
+            trace,
+            "reply_generated",
+            "AI responses are temporarily paused by an administrator.",
+            status="failed",
+            started_at=step_started,
+        )
+        raise HTTPException(
+            status_code=503,
+            detail=_trace_error(
+                "Our AI consultant is temporarily paused. Your message was saved, and you can still request a callback from our team.",
+                trace,
+            ),
+        ) from error
+    except AIUsageControlError as error:
+        _record_processing_step(
+            trace,
+            "reply_generated",
+            "AI usage controls blocked the provider request.",
+            status="failed",
+            started_at=step_started,
+        )
+        raise HTTPException(
+            status_code=503,
+            detail=_trace_error(
+                "Our AI consultant is temporarily unavailable. Your message was saved, and you can request a callback from our team or try again later.",
+                trace,
+            ),
+        ) from error
     except ModelConfigurationError as error:
         _record_processing_step(
             trace,
@@ -725,13 +951,31 @@ def send_message(
     response_model=HandoffCreateResponse,
 )
 def request_handoff(
+    request: Request,
     conversation_id: str,
     payload: HandoffCreateRequest,
+    response: Response,
+    _: None = Depends(require_visitor_origin_check),
+    visitor_session: VisitorSessionRecord = Depends(require_visitor_session),
     db: Session = Depends(get_db),
 ):
-    conversation = db.get(ConversationRecord, conversation_id)
-    if conversation is None:
-        raise HTTPException(status_code=404, detail="Conversation not found")
+    require_owned_conversation(conversation_id, visitor_session, db)
+    enforce_rate_limit(
+        db,
+        endpoint="handoff_request",
+        scope_type="session",
+        scope_id=visitor_session.id,
+        limit=settings.rl_handoff_session_limit,
+        window_seconds=settings.rl_handoff_window_seconds,
+    )
+    enforce_rate_limit(
+        db,
+        endpoint="handoff_request",
+        scope_type="ip",
+        scope_id=get_client_ip(request),
+        limit=settings.rl_handoff_ip_limit,
+        window_seconds=settings.rl_handoff_window_seconds,
+    )
 
     lead = db.scalar(
         select(LeadRecord).where(LeadRecord.conversation_id == conversation_id)
@@ -746,6 +990,8 @@ def request_handoff(
         contact_phone=payload.contact_phone,
         notes=payload.notes,
     )
+    # Rotate visitor session token upon PII/contact elevation while preserving ownership.
+    rotate_visitor_session(db, response, visitor_session)
     db.commit()
     db.refresh(handoff)
     return HandoffCreateResponse(

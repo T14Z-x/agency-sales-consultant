@@ -24,7 +24,7 @@ def allowed_origins_list() -> list[str]:
     return [
         origin.strip()
         for origin in settings.allowed_origins.split(",")
-        if origin.strip()
+        if origin.strip() and origin.strip() != "*"
     ]
 
 

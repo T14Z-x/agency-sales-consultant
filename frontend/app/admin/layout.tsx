@@ -248,6 +248,15 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
             <NavIcon name="inbox" />
             <span>Handoffs</span>
           </Link>
+          <Link
+            className={`admin-nav-link${
+              pathname.startsWith('/admin/usage') ? ' active' : ''
+            }`}
+            href="/admin/usage"
+          >
+            <NavIcon name="spark" />
+            <span>AI Usage</span>
+          </Link>
           {user.role === 'admin' && (
             <Link
               className={`admin-nav-link${

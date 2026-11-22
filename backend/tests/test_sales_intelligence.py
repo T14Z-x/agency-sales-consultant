@@ -10,6 +10,7 @@ from sqlalchemy.pool import StaticPool
 
 from app import llm_adapter
 from app.admin_auth import hash_password
+from app.config import settings
 from app.database import Base, get_db
 from app.main import app
 from app.models import AdminUser
@@ -17,7 +18,9 @@ from app.sales_intelligence import ExtractedField, ExtractedProfileUpdate
 
 
 @pytest.fixture
-def intel_env():
+def intel_env(monkeypatch):
+    monkeypatch.setattr(settings, "llm_input_cost_per_1m_tokens", 0.10)
+    monkeypatch.setattr(settings, "llm_output_cost_per_1m_tokens", 0.40)
     test_engine = create_engine(
         "sqlite://",
         connect_args={"check_same_thread": False},
@@ -496,3 +499,68 @@ def test_knowledge_base_grounding_and_handoff_workflow(intel_env, monkeypatch):
     )
     assert resolved.status_code == 200
     assert resolved.json()["status"] == "resolved"
+    assert resolved.json()["resolved_at"] is not None
+    assert resolved.json()["resolution_note"] == "Scheduled discovery call."
+
+
+def test_no_duplicate_api_routes_registered():
+    from fastapi.routing import APIRoute
+    from app.main import app
+
+    seen: dict[tuple[str, str], str] = {}
+    duplicates: list[tuple[str, str]] = []
+    for route in app.routes:
+        if isinstance(route, APIRoute):
+            for method in route.methods or ():
+                key = (method, route.path)
+                if key in seen:
+                    duplicates.append(key)
+                seen[key] = route.name
+    assert duplicates == []
+
+
+def test_knowledge_update_resets_approval_and_archive_excludes_from_retrieval(intel_env):
+    client = intel_env
+
+    assert _login(client, "admin@agency.local", "SuperSecureAdmin123!").status_code == 200
+    created = client.post(
+        "/api/admin/knowledge",
+        json={
+            "title": "Revision Policy",
+            "category": "policy",
+            "audience": "customer_facing",
+            "content": "Two rounds of design revisions are included.",
+        },
+    )
+    assert created.status_code == 201
+    doc_id = created.json()["id"]
+
+    approved = client.post(f"/api/admin/knowledge/{doc_id}/approve")
+    assert approved.status_code == 200
+    assert approved.json()["approval_status"] == "approved"
+
+    # Operator cannot edit or archive knowledge docs
+    assert _login(client, "sales@agency.local", "SuperSecureSales123!").status_code == 200
+    assert (
+        client.patch(
+            f"/api/admin/knowledge/{doc_id}",
+            json={"content": "Unauthorized edit"},
+        ).status_code
+        == 403
+    )
+    assert client.post(f"/api/admin/knowledge/{doc_id}/archive").status_code == 403
+
+    # Admin edit resets approval_status back to draft
+    assert _login(client, "admin@agency.local", "SuperSecureAdmin123!").status_code == 200
+    updated = client.patch(
+        f"/api/admin/knowledge/{doc_id}",
+        json={"content": "Three rounds of design revisions are included."},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["approval_status"] == "draft"
+    assert updated.json()["approved_at"] is None
+
+    # Archive transitions to archived
+    archived = client.post(f"/api/admin/knowledge/{doc_id}/archive")
+    assert archived.status_code == 200
+    assert archived.json()["approval_status"] == "archived"

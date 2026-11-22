@@ -7,6 +7,8 @@ Protect prospect information, agency knowledge, credentials, business operations
 ## Identity and access
 
 - Separate prospect and operator experiences.
+- Visitor conversation access (`backend/app/visitor_auth.py`) uses `HttpOnly`, `SameSite=lax`, `Secure` (in production) cookies (`visitor_session`) backed by SHA-256 token hashes in `visitor_sessions`. Expired or revoked sessions are never silently renewed, explicit revocation (`POST /api/visitor/session/revoke`) immediately blocks access, and tokens rotate on `POST /api/visitor/session/rotate` and upon PII/contact handoff submission (`POST /api/conversations/{id}/handoff`).
+- **Cookie deployment assumption:** `SameSite=lax` assumes the frontend and backend share a same-site origin/domain (e.g., `localhost:3000` / `localhost:8000` locally, or a reverse proxy / same registrable domain in production) so `fetch(..., { credentials: "include" })` and `<img>` attachment requests carry the cookie. A future third-party embeddable widget on external domains (M6) will require a scoped widget token or `SameSite=none; Secure`.
 - Authenticate operators.
 - Apply role-based access control and least privilege.
 - Restrict administrative and commercial actions to authorized roles.
@@ -48,8 +50,11 @@ Record consent/notice versions and purposes. Marketing consent must not be assum
 - Apply authorization outside the model.
 - Require confirmation/approval for consequential actions.
 - Restrict outbound network destinations.
+- For live website URL audits (`backend/app/url_audit.py`), allow only `http`/`https`, reject `localhost`/`.local`/`.internal` and private/loopback/link-local/metadata IPs across DNS resolution and up to 3 redirects, enforce a 5-second timeout and 512 KB HTML cap, and treat all extracted page text as untrusted external data.
 - Limit file type, size and parsing resources.
 - Apply rate limits, quotas and token limits.
+- **Rate limiting (`backend/app/rate_limit.py`):** Fixed-window counters in PostgreSQL (`rate_limit_counters`) enforced atomically via `INSERT ... ON CONFLICT DO UPDATE` across conversation creation, messages, attachments, handoffs, session rotation/revocation, and admin login. `X-Forwarded-For` is ignored unless the immediate peer IP is in `TRUSTED_PROXY_IPS`. Expired counter windows are cleaned via `cleanup_expired_rate_limit_counters`.
+- **AI spending & reservation controls (`backend/app/usage_controls.py`):** Every provider call (extraction, text/vision reply, repeat repair) acquires a serialized `app_settings` (`ai_budget_guard`) row lock, checks `ai_spending_paused`, validates explicit positive token pricing (`LLM_INPUT_COST_PER_1M_TOKENS` / `LLM_OUTPUT_COST_PER_1M_TOKENS`), reconciles expired `pending` leases (`lease_expires_at <= now` where lease exceeds max provider timeout), enforces daily/monthly/per-session caps, and writes a `pending` reservation before calling Gemini. Failed/timed-out calls release unused reservations; missing pricing or database failures fail closed (`503`).
 - Separate public and internal knowledge.
 - Test tenant isolation if multi-tenant.
 - Maintain audit logs for approvals and external actions.

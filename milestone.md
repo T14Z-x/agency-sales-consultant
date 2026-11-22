@@ -1,6 +1,19 @@
-# Milestone 1 — Development Foundation
+# Project Milestones & Implementation Log
 
-**Status:** In progress<br>
+**Current Milestone Overview:** See [`docs/26-master-milestone-tracker.md`](docs/26-master-milestone-tracker.md) for the canonical 6-milestone tracker (`M1`–`M6`), dependencies, acceptance criteria, and outstanding issues.
+
+- **M1 — Foundation & Bilingual Multimodal Chat:** Implemented & verified locally (prototype).
+- **M2 — Multi-Division Sales Intelligence:** Implemented (services remain `draft` pending approval; live URL audit added; evaluation pending).
+- **M3 — Knowledge, Handoffs & Admin Operations:** Mostly implemented (duplicate routes in `admin_routes.py`, `/admin/prompts`, `/admin/users`, and `proposal_drafts` remain).
+- **M4 — Security, Privacy & Pre-Launch Hardening:** Planned (not started).
+- **M5 — Evaluation & Multilingual Quality Gate:** Planned (not started).
+- **M6 — Production Deployment & Embeddable Widget:** Planned (not started).
+
+---
+
+## Milestone 1 — Development Foundation
+
+**Status:** Implemented (local prototype); production safeguards moved to Milestone 4<br>
 **Scope:** Establish the local development foundation and build the first website-chat slice.<br>
 **Related requirements:** FR-001, FR-002, FR-005, NFR-005, NFR-007
 
@@ -116,3 +129,15 @@
 - Added `POST /api/conversations/{id}/handoff` and automatic handoff + knowledge grounding in `backend/app/main.py`, plus an inline callback contact form in `frontend/app/page.tsx` when a handoff is suggested.
 - Added `/api/admin/knowledge*` and `/api/admin/handoffs*` endpoints and `/admin/knowledge` + `/admin/handoffs` UI pages.
 - Applied migration `009` locally (`Applied 9 migration(s).`).
+
+## Customer Chat UI/UX Polish & Live Website URL Audit (implemented)
+
+- Updated `frontend/app/page.tsx` and `frontend/app/globals.css`:
+  - Replaced the 4 disabled "Soon" sidebar items with a `localStorage`-backed **Recent chats** list that resumes conversations via `GET /api/conversations/{id}`.
+  - Added an always-accessible **Talk to team** button in the sidebar footer and top bar.
+  - Added `FormattedMessage` Markdown rendering (bold, italics, bullet/numbered lists, inline code, links) for assistant replies.
+  - Reordered the landing screen to prioritize the greeting and 2×2 studio starter cards above a compact image reference dropzone, and styled the `.handoff-card` in CSS.
+  - Verified with `npm --prefix frontend run lint` (0 warnings/errors) and `npm --prefix frontend run build` (12 routes compiled).
+- Added `backend/app/url_audit.py` and `backend/tests/test_url_audit.py` (`FR-026`):
+  - Automatically detects the first public `http(s)://` or `www.` URL in a prospect message, enforces SSRF protections (blocks `localhost`, `.local`, `.internal`, private/loopback/link-local/metadata IPs across DNS and up to 3 redirects), applies a 5-second timeout and 512 KB HTML cap, and extracts UX/SEO/mobile/CTA/platform signals into `sales_context` as untrusted data.
+  - Verified backend suite: **44 passed** (including 4 mocked `httpx.MockTransport` tests in `test_url_audit.py`).

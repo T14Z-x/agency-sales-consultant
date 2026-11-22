@@ -222,6 +222,48 @@ export type HandoffItem = {
   resolved_at: string | null;
 };
 
+export type AIUsagePeriodStats = {
+  requests: number;
+  completed: number;
+  failed: number;
+  pending: number;
+  unknown_usage_calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  estimated_cost_usd: number;
+  reserved_cost_usd: number;
+  rate_limit_rejections: number;
+};
+
+export type AIUsageBreakdownItem = {
+  provider: string;
+  model: string;
+  operation: string;
+  requests: number;
+  failed: number;
+  total_tokens: number;
+  estimated_cost_usd: number;
+};
+
+export type AIUsageSettings = {
+  paused: boolean;
+  daily_cap_usd: number;
+  monthly_cap_usd: number;
+  pricing_configured: boolean;
+  pricing_reason: string | null;
+  input_cost_per_1m_tokens: number | null;
+  output_cost_per_1m_tokens: number | null;
+  spending_protection_enabled: boolean;
+};
+
+export type AIUsageSummaryResponse = {
+  today: AIUsagePeriodStats;
+  month: AIUsagePeriodStats;
+  breakdown: AIUsageBreakdownItem[];
+  settings: AIUsageSettings;
+};
+
 export class AdminApiError extends Error {
   status: number;
 

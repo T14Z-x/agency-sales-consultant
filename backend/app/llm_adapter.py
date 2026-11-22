@@ -3,16 +3,26 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 import re
-from typing import Literal
+from time import perf_counter
+from typing import Any, Literal
 
 import httpx2
 from google import genai
 from google.genai._gaos.lib.compat_errors import GeminiNextGenAPIClientError
 from google.genai import errors, types
 from pydantic import BaseModel, Field, ValidationError
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.sales_intelligence import ExtractedProfileUpdate
+from app.usage_controls import (
+    AIMessageBudgetError,
+    AIUsageControlError,
+    complete_ai_usage,
+    fail_ai_usage,
+    reserve_ai_budget,
+)
 
 CLASSIC_SYSTEM_INSTRUCTION = """\
 You are an AI sales consultant for a website development agency. Be honest that
@@ -278,11 +288,148 @@ def _build_interaction_input(
     ]
 
 
+@dataclass
+class ProviderUsageTracker:
+    """Tracks per-message provider call budget and records DB reservations."""
+
+    db: Session
+    conversation_id: str | None
+    visitor_session_id: str | None
+    remaining_calls: int
+
+    def consume_call(self) -> None:
+        if self.remaining_calls <= 0:
+            raise AIMessageBudgetError(
+                "Maximum provider calls per visitor message exceeded."
+            )
+        self.remaining_calls -= 1
+
+
+def _count_text_tokens_conservative(text: str) -> int:
+    ascii_chars = sum(1 for ch in text if ord(ch) < 128)
+    non_ascii_chars = len(text) - ascii_chars
+    # Bangla/non-ASCII scripts tokenize densely (~1 char/token); ASCII ~3 chars/token.
+    return (ascii_chars // 3) + non_ascii_chars
+
+
+def _estimate_input_tokens(
+    system_instruction: str,
+    interaction_input: str | list[dict[str, str]],
+) -> int:
+    tokens = _count_text_tokens_conservative(system_instruction) + 300  # JSON schema buffer
+    if isinstance(interaction_input, str):
+        tokens += _count_text_tokens_conservative(interaction_input)
+    else:
+        for item in interaction_input:
+            if item.get("type") == "text":
+                tokens += _count_text_tokens_conservative(item.get("text", ""))
+            elif item.get("type") == "image":
+                tokens += 1500  # Conservative token reservation per image
+    return max(1, tokens)
+
+
+def _extract_usage_counts(interaction: Any) -> tuple[int | None, int | None, int | None]:
+    usage = getattr(interaction, "usage", None)
+    if usage is None:
+        return None, None, None
+    in_tok = getattr(usage, "total_input_tokens", None)
+    if in_tok is None:
+        in_tok = getattr(usage, "input_tokens", None)
+    out_tok = getattr(usage, "total_output_tokens", None)
+    if out_tok is None:
+        out_tok = getattr(usage, "output_tokens", None)
+    total_tok = getattr(usage, "total_tokens", None)
+    return (
+        int(in_tok) if in_tok is not None else None,
+        int(out_tok) if out_tok is not None else None,
+        int(total_tok) if total_tok is not None else None,
+    )
+
+
+def _run_tracked_interaction(
+    client: Any,
+    *,
+    operation: str,
+    max_output_tokens: int,
+    system_instruction: str,
+    interaction_input: str | list[dict[str, str]],
+    temperature: float,
+    response_schema: dict[str, Any],
+    usage_tracker: ProviderUsageTracker | None,
+) -> Any:
+    usage_id: str | None = None
+    pricing = None
+    if usage_tracker is not None:
+        usage_tracker.consume_call()
+        est_in = _estimate_input_tokens(system_instruction, interaction_input)
+        try:
+            usage_id, pricing = reserve_ai_budget(
+                usage_tracker.db,
+                conversation_id=usage_tracker.conversation_id,
+                visitor_session_id=usage_tracker.visitor_session_id,
+                operation=operation,
+                estimated_input_tokens=est_in,
+                max_output_tokens=max_output_tokens,
+            )
+        except SQLAlchemyError as error:
+            raise AIUsageControlError("Usage tracking database unavailable.") from error
+
+    started = perf_counter()
+    try:
+        interaction = client.interactions.create(
+            model=settings.llm_model,
+            input=interaction_input,
+            system_instruction=system_instruction,
+            store=False,
+            generation_config={
+                "max_output_tokens": max_output_tokens,
+                "temperature": temperature,
+            },
+            response_format={
+                "type": "text",
+                "mime_type": "application/json",
+                "schema": response_schema,
+            },
+        )
+    except Exception as error:
+        if usage_tracker is not None and usage_id is not None:
+            latency_ms = max(0, round((perf_counter() - started) * 1000))
+            try:
+                fail_ai_usage(
+                    usage_tracker.db,
+                    usage_id,
+                    error_code=type(error).__name__,
+                    latency_ms=latency_ms,
+                )
+            except SQLAlchemyError:
+                pass
+        raise
+
+    latency_ms = max(0, round((perf_counter() - started) * 1000))
+    if usage_tracker is not None and usage_id is not None and pricing is not None:
+        in_tok, out_tok, total_tok = _extract_usage_counts(interaction)
+        try:
+            complete_ai_usage(
+                usage_tracker.db,
+                usage_id,
+                pricing=pricing,
+                input_tokens=in_tok,
+                output_tokens=out_tok,
+                total_tokens=total_tok,
+                latency_ms=latency_ms,
+            )
+        except SQLAlchemyError as error:
+            raise AIUsageControlError("Failed to persist AI usage record.") from error
+
+    return interaction
+
+
 def _generate_validated_output(
     messages: Sequence[tuple[str, str]],
     preferred_language: Literal["auto", "en", "bn"],
     image: ImageInput | None = None,
     sales_context: str | None = None,
+    usage_tracker: ProviderUsageTracker | None = None,
 ) -> ReplyOutput:
     if settings.llm_provider != "google":
         raise ModelConfigurationError(
@@ -303,11 +450,16 @@ def _generate_validated_output(
     )
     base_instruction = system_instruction + language_instructions[preferred_language]
     if sales_context:
-        base_instruction += f"\n{sales_context}\n"
+        capped_context = sales_context[: settings.ai_max_sales_context_chars]
+        base_instruction += f"\n{capped_context}\n"
     if image is not None:
         base_instruction += VISUAL_SUMMARY_INSTRUCTION
     interaction_input = _build_interaction_input(messages, image)
-    max_output_tokens = 600 if image is not None else 400
+    max_output_tokens = (
+        settings.ai_max_output_tokens_vision
+        if image is not None
+        else settings.ai_max_output_tokens_text
+    )
 
     try:
         with genai.Client(
@@ -323,24 +475,24 @@ def _generate_validated_output(
             ),
         ) as client:
             for attempt in range(MAX_REPLY_ATTEMPTS):
-                interaction = client.interactions.create(
-                    model=settings.llm_model,
-                    input=interaction_input,
+                operation = (
+                    "repair_reply"
+                    if attempt > 0
+                    else ("vision_reply" if image is not None else "generate_reply")
+                )
+                interaction = _run_tracked_interaction(
+                    client,
+                    operation=operation,
+                    max_output_tokens=max_output_tokens,
                     system_instruction=(
                         base_instruction
                         if attempt == 0
                         else base_instruction + REPEAT_REPAIR_INSTRUCTION
                     ),
-                    store=False,
-                    generation_config={
-                        "max_output_tokens": max_output_tokens,
-                        "temperature": settings.llm_temperature,
-                    },
-                    response_format={
-                        "type": "text",
-                        "mime_type": "application/json",
-                        "schema": output_model.model_json_schema(),
-                    },
+                    interaction_input=interaction_input,
+                    temperature=settings.llm_temperature,
+                    response_schema=output_model.model_json_schema(),
+                    usage_tracker=usage_tracker,
                 )
                 try:
                     output = output_model.model_validate_json(interaction.output_text)
@@ -368,12 +520,14 @@ def generate_reply(
     messages: Sequence[tuple[str, str]],
     preferred_language: Literal["auto", "en", "bn"] = "auto",
     sales_context: str | None = None,
+    usage_tracker: ProviderUsageTracker | None = None,
 ) -> str:
     output = _generate_validated_output(
         messages,
         preferred_language=preferred_language,
         image=None,
         sales_context=sales_context,
+        usage_tracker=usage_tracker,
     )
     return output.content
 
@@ -383,12 +537,14 @@ def generate_reply_with_image(
     image: ImageInput,
     preferred_language: Literal["auto", "en", "bn"] = "auto",
     sales_context: str | None = None,
+    usage_tracker: ProviderUsageTracker | None = None,
 ) -> tuple[str, str]:
     output = _generate_validated_output(
         messages,
         preferred_language=preferred_language,
         image=image,
         sales_context=sales_context,
+        usage_tracker=usage_tracker,
     )
     assert isinstance(output, VisionReplyOutput)
     return output.content, output.visual_summary
@@ -408,6 +564,7 @@ Return only valid JSON matching the requested schema.
 def extract_profile_facts(
     messages: Sequence[tuple[str, str]],
     image_summary: str | None = None,
+    usage_tracker: ProviderUsageTracker | None = None,
 ) -> ExtractedProfileUpdate:
     if settings.llm_provider != "google" or not settings.llm_api_key:
         raise ModelConfigurationError("LLM provider is not configured for extraction.")
@@ -429,20 +586,15 @@ def extract_profile_facts(
                 ),
             ),
         ) as client:
-            interaction = client.interactions.create(
-                model=settings.llm_model,
-                input=transcript_text,
+            interaction = _run_tracked_interaction(
+                client,
+                operation="extract_facts",
+                max_output_tokens=settings.ai_max_output_tokens_extract,
                 system_instruction=EXTRACTION_SYSTEM_INSTRUCTION,
-                store=False,
-                generation_config={
-                    "max_output_tokens": 500,
-                    "temperature": 0.0,
-                },
-                response_format={
-                    "type": "text",
-                    "mime_type": "application/json",
-                    "schema": ExtractedProfileUpdate.model_json_schema(),
-                },
+                interaction_input=transcript_text,
+                temperature=0.0,
+                response_schema=ExtractedProfileUpdate.model_json_schema(),
+                usage_tracker=usage_tracker,
             )
             return ExtractedProfileUpdate.model_validate_json(interaction.output_text)
     except (

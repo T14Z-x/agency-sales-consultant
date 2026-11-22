@@ -44,9 +44,13 @@ Request:
 }
 ```
 
-The local development API also provides image attachment endpoints:
+The local development API also provides:
 - `POST /api/conversations/{conversation_id}/attachments` (`multipart/form-data`, field `file`): validates PNG/JPEG/WebP magic bytes and a 5 MB limit, stores the image locally, and returns an `id` and `url` to reference via `attachment_id` on message submission (non-empty text is still required).
 - `GET /api/conversations/{conversation_id}/attachments/{attachment_id}`: serves the stored image with validated `Content-Type` and `X-Content-Type-Options: nosniff`.
+- **Automatic Live Website URL Audit on message submission:** when a prospect includes a public `http(s)://` or `www.` URL in `POST /api/conversations/{conversation_id}/messages`, `backend/app/url_audit.py` inspects at most one URL per turn (SSRF-checked, 5s timeout, 512 KB HTML cap), records a `url_audited` step in `processing_trace`, and injects the snapshot as untrusted external context.
+- `POST /api/conversations/{conversation_id}/handoff`: records a prospect-submitted callback/follow-up request (`contact_name`, `contact_email`, `contact_phone`, `reason`) in `handoff_requests` and rotates the visitor session cookie.
+- **Rate limits & AI spending responses:** Public endpoints return `429 Too Many Requests` with `Retry-After` when rate limits are exceeded, and `503 Service Unavailable` with a safe user-facing message (preserving the visitor's message) when AI spending is paused, capped, or unconfigured.
+- **Admin AI Usage endpoints (`/api/admin/ai-usage/summary`, `PATCH /api/admin/ai-usage/settings`):** `operator`+`admin` can inspect daily/monthly requests, tokens, estimated spend, rate-limit rejections, and pricing status; `admin` only can toggle emergency AI pause, spending caps, and token pricing (audited).
 
 Response:
 ```json

@@ -5,7 +5,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
@@ -21,10 +21,13 @@ from app.admin_auth import (
     set_session_cookie,
     verify_password,
 )
+from app.config import settings
 from app.database import get_db
 from app.models import (
+    AIUsageLog,
     AdminSession,
     AdminUser,
+    AppSetting,
     AuditLog,
     Conversation as ConversationRecord,
     HandoffRequest as HandoffRequestRecord,
@@ -34,10 +37,24 @@ from app.models import (
     Message as MessageRecord,
     MessageAttachment as MessageAttachmentRecord,
     ProfileFact as ProfileFactRecord,
+    RateLimitEvent,
     ServiceCatalog as ServiceCatalogRecord,
+)
+from app.rate_limit import (
+    cleanup_expired_rate_limit_counters,
+    enforce_rate_limit,
+    get_client_ip,
 )
 from app.sales_intelligence import recompute_lead_intelligence
 from app.storage import StorageError, delete_image
+from app.usage_controls import (
+    KEY_DAILY_CAP,
+    KEY_INPUT_COST,
+    KEY_MONTHLY_CAP,
+    KEY_OUTPUT_COST,
+    KEY_SPENDING_PAUSED,
+    get_spending_settings,
+)
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
@@ -358,11 +375,20 @@ def _serialize_conversation_summary(
 
 @router.post("/auth/login", response_model=AdminUserResponse)
 def admin_login(
+    request: Request,
     payload: AdminLoginRequest,
     response: Response,
     _: None = Depends(require_origin_check),
     db: Session = Depends(get_db),
 ):
+    enforce_rate_limit(
+        db,
+        endpoint="admin_auth_login",
+        scope_type="ip",
+        scope_id=get_client_ip(request),
+        limit=settings.rl_admin_login_ip_limit,
+        window_seconds=settings.rl_admin_login_window_seconds,
+    )
     email = payload.email.strip().lower()
     user = db.scalar(select(AdminUser).where(AdminUser.email == email))
     if (
@@ -1073,164 +1099,6 @@ def update_lead(
     return _serialize_lead_detail(lead)
 
 
-@router.patch("/knowledge/{doc_id}", response_model=KnowledgeDocItem)
-def update_knowledge_doc(
-    doc_id: str,
-    payload: KnowledgeDocUpdateRequest,
-    _: None = Depends(require_origin_check),
-    current_admin: AdminUser = Depends(require_admin),
-    db: Session = Depends(get_db),
-):
-    doc = db.get(KnowledgeDocumentRecord, doc_id)
-    if doc is None:
-        raise HTTPException(status_code=404, detail="Knowledge document not found")
-
-    if payload.title is not None:
-        doc.title = payload.title.strip()
-    if payload.category is not None:
-        doc.category = payload.category
-    if payload.audience is not None:
-        doc.audience = payload.audience
-    if payload.content is not None:
-        doc.content = payload.content.strip()
-
-    doc.approval_status = "draft"
-    doc.approved_by = None
-    doc.approved_at = None
-    doc.updated_at = datetime.now(timezone.utc)
-
-    record_audit_event(
-        db,
-        actor_user_id=current_admin.id,
-        action="knowledge.update",
-        entity_type="knowledge_document",
-        entity_id=doc.id,
-    )
-    db.commit()
-    db.refresh(doc)
-    return _serialize_knowledge_doc(doc)
-
-
-@router.post("/knowledge/{doc_id}/approve", response_model=KnowledgeDocItem)
-def approve_knowledge_doc(
-    doc_id: str,
-    _: None = Depends(require_origin_check),
-    current_admin: AdminUser = Depends(require_admin),
-    db: Session = Depends(get_db),
-):
-    doc = db.get(KnowledgeDocumentRecord, doc_id)
-    if doc is None:
-        raise HTTPException(status_code=404, detail="Knowledge document not found")
-
-    now = datetime.now(timezone.utc)
-    doc.approval_status = "approved"
-    doc.approved_by = current_admin.id
-    doc.approved_at = now
-    doc.updated_at = now
-
-    record_audit_event(
-        db,
-        actor_user_id=current_admin.id,
-        action="knowledge.approve",
-        entity_type="knowledge_document",
-        entity_id=doc.id,
-        metadata={"slug": doc.slug},
-    )
-    db.commit()
-    db.refresh(doc)
-    return _serialize_knowledge_doc(doc)
-
-
-@router.post("/knowledge/{doc_id}/archive", response_model=KnowledgeDocItem)
-def archive_knowledge_doc(
-    doc_id: str,
-    _: None = Depends(require_origin_check),
-    current_admin: AdminUser = Depends(require_admin),
-    db: Session = Depends(get_db),
-):
-    doc = db.get(KnowledgeDocumentRecord, doc_id)
-    if doc is None:
-        raise HTTPException(status_code=404, detail="Knowledge document not found")
-
-    doc.approval_status = "archived"
-    doc.updated_at = datetime.now(timezone.utc)
-
-    record_audit_event(
-        db,
-        actor_user_id=current_admin.id,
-        action="knowledge.archive",
-        entity_type="knowledge_document",
-        entity_id=doc.id,
-        metadata={"slug": doc.slug},
-    )
-    db.commit()
-    db.refresh(doc)
-    return _serialize_knowledge_doc(doc)
-
-
-def _serialize_handoff(handoff: HandoffRequestRecord) -> HandoffItem:
-    return HandoffItem(
-        id=handoff.id,
-        conversation_id=handoff.conversation_id,
-        lead_id=handoff.lead_id,
-        reason=handoff.reason,
-        status=handoff.status,  # type: ignore[arg-type]
-        contact_name=handoff.contact_name,
-        contact_email=handoff.contact_email,
-        contact_phone=handoff.contact_phone,
-        notes=handoff.notes,
-        resolution_note=handoff.resolution_note,
-        created_at=handoff.created_at,
-        resolved_at=handoff.resolved_at,
-    )
-
-
-@router.get("/handoffs", response_model=list[HandoffItem])
-def list_handoffs(
-    status: Literal["open", "in_progress", "resolved"] | None = None,
-    _: AdminUser = Depends(require_operator),
-    db: Session = Depends(get_db),
-):
-    stmt = select(HandoffRequestRecord).order_by(HandoffRequestRecord.created_at.desc())
-    if status is not None:
-        stmt = stmt.where(HandoffRequestRecord.status == status)
-    handoffs = list(db.scalars(stmt).all())
-    return [_serialize_handoff(item) for item in handoffs]
-
-
-@router.patch("/handoffs/{handoff_id}", response_model=HandoffItem)
-def update_handoff(
-    handoff_id: str,
-    payload: HandoffUpdateRequest,
-    _: None = Depends(require_origin_check),
-    current_user: AdminUser = Depends(require_operator),
-    db: Session = Depends(get_db),
-):
-    handoff = db.get(HandoffRequestRecord, handoff_id)
-    if handoff is None:
-        raise HTTPException(status_code=404, detail="Handoff request not found")
-
-    handoff.status = payload.status
-    handoff.assigned_to = current_user.id
-    if payload.resolution_note is not None:
-        handoff.resolution_note = payload.resolution_note.strip() or None
-    handoff.resolved_at = (
-        datetime.now(timezone.utc) if payload.status == "resolved" else None
-    )
-
-    record_audit_event(
-        db,
-        actor_user_id=current_user.id,
-        action="handoff.update",
-        entity_type="handoff_request",
-        entity_id=handoff.id,
-        metadata={"status": handoff.status},
-    )
-    db.commit()
-    db.refresh(handoff)
-    return _serialize_handoff(handoff)
-
-
 @router.patch(
     "/leads/{lead_id}/facts/{fact_id}",
     response_model=LeadDetailResponse,
@@ -1555,3 +1423,254 @@ def update_handoff(
     db.commit()
     db.refresh(handoff)
     return _serialize_handoff(handoff)
+
+
+class AIUsagePeriodStats(BaseModel):
+    requests: int
+    completed: int
+    failed: int
+    pending: int
+    unknown_usage_calls: int
+    input_tokens: int
+    output_tokens: int
+    total_tokens: int
+    estimated_cost_usd: float
+    reserved_cost_usd: float
+    rate_limit_rejections: int
+
+
+class AIUsageBreakdownItem(BaseModel):
+    provider: str
+    model: str
+    operation: str
+    requests: int
+    failed: int
+    total_tokens: int
+    estimated_cost_usd: float
+
+
+class AIUsageSettingsResponse(BaseModel):
+    paused: bool
+    daily_cap_usd: float
+    monthly_cap_usd: float
+    pricing_configured: bool
+    pricing_reason: str | None = None
+    input_cost_per_1m_tokens: float | None = None
+    output_cost_per_1m_tokens: float | None = None
+    spending_protection_enabled: bool
+
+
+class AIUsageSummaryResponse(BaseModel):
+    today: AIUsagePeriodStats
+    month: AIUsagePeriodStats
+    breakdown: list[AIUsageBreakdownItem]
+    settings: AIUsageSettingsResponse
+
+
+class AIUsageSettingsUpdateRequest(BaseModel):
+    paused: bool | None = None
+    daily_cap_usd: float | None = Field(default=None, ge=0.0)
+    monthly_cap_usd: float | None = Field(default=None, ge=0.0)
+    input_cost_per_1m_tokens: float | None = Field(default=None, gt=0.0)
+    output_cost_per_1m_tokens: float | None = Field(default=None, gt=0.0)
+
+
+def _compute_period_stats(db: Session, since: datetime) -> AIUsagePeriodStats:
+    rows = list(
+        db.scalars(select(AIUsageLog).where(AIUsageLog.created_at >= since)).all()
+    )
+    rl_count = int(
+        db.scalar(
+            select(func.count(RateLimitEvent.id)).where(
+                RateLimitEvent.created_at >= since
+            )
+        )
+        or 0
+    )
+    return AIUsagePeriodStats(
+        requests=len(rows),
+        completed=sum(1 for r in rows if r.status == "completed"),
+        failed=sum(1 for r in rows if r.status == "failed"),
+        pending=sum(1 for r in rows if r.status == "pending"),
+        unknown_usage_calls=sum(
+            1
+            for r in rows
+            if r.status == "completed" and r.error_code == "usage_metadata_missing"
+        ),
+        input_tokens=sum(int(r.input_tokens or 0) for r in rows),
+        output_tokens=sum(int(r.output_tokens or 0) for r in rows),
+        total_tokens=sum(
+            int(r.total_tokens if r.total_tokens is not None else (r.input_tokens or 0) + (r.output_tokens or 0))
+            for r in rows
+        ),
+        estimated_cost_usd=round(
+            sum(float(r.estimated_cost_usd or 0) for r in rows if r.status == "completed"),
+            6,
+        ),
+        reserved_cost_usd=round(
+            sum(float(r.reserved_cost_usd or 0) for r in rows if r.status == "pending"),
+            6,
+        ),
+        rate_limit_rejections=rl_count,
+    )
+
+
+def _serialize_ai_usage_settings(db: Session) -> AIUsageSettingsResponse:
+    snap = get_spending_settings(db)
+    return AIUsageSettingsResponse(
+        paused=snap.paused,
+        daily_cap_usd=snap.daily_cap_usd,
+        monthly_cap_usd=snap.monthly_cap_usd,
+        pricing_configured=snap.pricing.configured,
+        pricing_reason=snap.pricing.reason,
+        input_cost_per_1m_tokens=snap.pricing.input_cost_per_1m,
+        output_cost_per_1m_tokens=snap.pricing.output_cost_per_1m,
+        spending_protection_enabled=settings.ai_spending_protection_enabled,
+    )
+
+
+@router.get("/ai-usage/summary", response_model=AIUsageSummaryResponse)
+def get_ai_usage_summary(
+    _: AdminUser = Depends(require_operator),
+    db: Session = Depends(get_db),
+):
+    if cleanup_expired_rate_limit_counters(db) > 0:
+        db.commit()
+    now = datetime.now(timezone.utc)
+    day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    month_start = day_start.replace(day=1)
+
+    month_rows = list(
+        db.scalars(select(AIUsageLog).where(AIUsageLog.created_at >= month_start)).all()
+    )
+    grouped: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for r in month_rows:
+        key = (r.provider, r.model, r.operation)
+        bucket = grouped.setdefault(
+            key,
+            {
+                "provider": r.provider,
+                "model": r.model,
+                "operation": r.operation,
+                "requests": 0,
+                "failed": 0,
+                "total_tokens": 0,
+                "estimated_cost_usd": 0.0,
+            },
+        )
+        bucket["requests"] += 1
+        if r.status == "failed":
+            bucket["failed"] += 1
+        bucket["total_tokens"] += int(
+            r.total_tokens
+            if r.total_tokens is not None
+            else (r.input_tokens or 0) + (r.output_tokens or 0)
+        )
+        if r.status == "completed":
+            bucket["estimated_cost_usd"] += float(r.estimated_cost_usd or 0)
+
+    breakdown = [
+        AIUsageBreakdownItem(
+            **{**item, "estimated_cost_usd": round(item["estimated_cost_usd"], 6)}
+        )
+        for item in sorted(
+            grouped.values(),
+            key=lambda x: (-x["requests"], x["operation"]),
+        )
+    ]
+
+    return AIUsageSummaryResponse(
+        today=_compute_period_stats(db, day_start),
+        month=_compute_period_stats(db, month_start),
+        breakdown=breakdown,
+        settings=_serialize_ai_usage_settings(db),
+    )
+
+
+def _upsert_app_setting(
+    db: Session,
+    *,
+    key: str,
+    value: str,
+    user_id: str,
+    now: datetime,
+) -> None:
+    row = db.get(AppSetting, key)
+    if row is None:
+        db.add(
+            AppSetting(
+                key=key,
+                value=value,
+                updated_by=user_id,
+                updated_at=now,
+            )
+        )
+    else:
+        row.value = value
+        row.updated_by = user_id
+        row.updated_at = now
+
+
+@router.patch("/ai-usage/settings", response_model=AIUsageSettingsResponse)
+def update_ai_usage_settings(
+    payload: AIUsageSettingsUpdateRequest,
+    _: None = Depends(require_origin_check),
+    current_admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    now = datetime.now(timezone.utc)
+    changes: dict[str, Any] = {}
+
+    if payload.paused is not None:
+        val = "true" if payload.paused else "false"
+        _upsert_app_setting(
+            db, key=KEY_SPENDING_PAUSED, value=val, user_id=current_admin.id, now=now
+        )
+        changes["paused"] = payload.paused
+    if payload.daily_cap_usd is not None:
+        _upsert_app_setting(
+            db,
+            key=KEY_DAILY_CAP,
+            value=str(payload.daily_cap_usd),
+            user_id=current_admin.id,
+            now=now,
+        )
+        changes["daily_cap_usd"] = payload.daily_cap_usd
+    if payload.monthly_cap_usd is not None:
+        _upsert_app_setting(
+            db,
+            key=KEY_MONTHLY_CAP,
+            value=str(payload.monthly_cap_usd),
+            user_id=current_admin.id,
+            now=now,
+        )
+        changes["monthly_cap_usd"] = payload.monthly_cap_usd
+    if payload.input_cost_per_1m_tokens is not None:
+        _upsert_app_setting(
+            db,
+            key=KEY_INPUT_COST,
+            value=str(payload.input_cost_per_1m_tokens),
+            user_id=current_admin.id,
+            now=now,
+        )
+        changes["input_cost_per_1m_tokens"] = payload.input_cost_per_1m_tokens
+    if payload.output_cost_per_1m_tokens is not None:
+        _upsert_app_setting(
+            db,
+            key=KEY_OUTPUT_COST,
+            value=str(payload.output_cost_per_1m_tokens),
+            user_id=current_admin.id,
+            now=now,
+        )
+        changes["output_cost_per_1m_tokens"] = payload.output_cost_per_1m_tokens
+
+    record_audit_event(
+        db,
+        actor_user_id=current_admin.id,
+        action="ai_usage.settings_update",
+        entity_type="app_settings",
+        entity_id="ai_usage",
+        metadata=changes,
+    )
+    db.commit()
+    return _serialize_ai_usage_settings(db)

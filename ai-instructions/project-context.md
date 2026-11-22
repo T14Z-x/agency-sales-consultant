@@ -1,8 +1,8 @@
 # AI Project Context
 
-We are building an AI-powered consultative sales consultant for a website development agency.
+We are building an AI-powered consultative sales consultant for a multi-division creative, digital marketing, software, and AI agency (Brand & Creative, Digital Growth, Technology & Digital Products, and AI & Automation). Do not hardcode an unconfirmed agency brand name in prompts, code, or official documentation.
 
-The agency serves international clients across different industries and offers business websites, e-commerce websites, landing pages, custom websites, portfolio websites, booking websites, redesign, maintenance/SEO and custom web applications.
+The agency serves international clients across different industries. Its working-draft service catalogue (`docs/Services_and_Capabilities_v1.md`) spans branding and UI/UX, digital marketing and paid ads, websites/e-commerce/custom software/CRM/ERP, and AI chatbots/agents/workflow automation. Specific services may only be recommended once marked `approved` in the service catalogue.
 
 Pricing is custom-quoted based on requirements. Do not assume fixed packages or invent prices.
 
