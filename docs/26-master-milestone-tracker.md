@@ -1,7 +1,7 @@
 # 26 — Master Milestone Tracker
 
 **Date:** 2026-11-23<br>
-**Branch:** `feature/website-assistant-integration` (HEAD `9a208c9`)<br>
+**Branch:** `feature/website-assistant-integration` (HEAD `85357d0`)<br>
 **Stable Checkpoint Tag:** `v0.4.0` (commit `c9be46f` on `main`)<br>
 **Canonical Source of Truth:** Audited directly against `backend/` (`migrations/001`–`013`, `app/`, `tests/`), `frontend/app/`, `.github/workflows/ci.yml`, `.env.example`, and [`docs/22-project-audit-report.md`](22-project-audit-report.md).<br>
 **Preserved ADRs:** `ADR-001` (agency first), `ADR-002` (website chat first), `ADR-003` (human approval for commercial commitments), `ADR-005` (hosted-first hybrid), `ADR-007` (Gemini adapter), `ADR-008` (local image storage + visual summary).
@@ -22,7 +22,7 @@
 | Milestone | Name | Status | Summary / Blocking Dependencies |
 |---|---|---|---|
 | **M1** | Foundation & Bilingual Multimodal Chat | **Verified** *(local prototype)* | Core chat, persistence, Gemini adapter, and UI verified locally; fluent Bangla/Banglish quality gate tracked in M5 (`ISS-10`). |
-| **M2** | Multi-Division Sales Intelligence | **Partial** | Core extraction, scoring, matching, and URL audit implemented & unit-tested; seeded services remain `draft` pending owner approval, and `EVAL-011` contradiction detection is missing. |
+| **M2** | Multi-Division Sales Intelligence | **Partial** | Core extraction, scoring, matching, URL audit, and deterministic `EVAL-011` contradiction detection implemented & unit-tested; seeded services remain `draft` pending owner approval, and live `EVAL-011` multi-turn verification remains open. |
 | **M3** | Knowledge, Handoffs & Admin Operations | **Partial** | Phases A & C verified; Phase D & handoffs implemented; `/api/admin/leads*` + `/api/admin/overview` lack route tests; `ISS-05`, `ISS-06` (inspection/plan only), and `ISS-07` are **Not Started**. |
 | **M4** | Security, Privacy & Pre-Launch Hardening | **Partial** | M4.1–M4.3 implemented and locally verified (68 backend tests), including all 3 M4.3 security review remediations; production prerequisites remain (pricing, staging concurrency, provider terms, retention policy). |
 | **M5** | Evaluation & Multilingual Quality Gate | **Not Started** | No `EVAL-001`–`EVAL-015` suite, no fluent-speaker Bangla/Banglish eval, no latency/cost baselines; Vitest + React Testing Library unit tests exist for admin functionality, the visitor chat hook, and extracted visitor-chat UI components, while Playwright E2E and full-page visitor-chat tests remain outstanding. |
@@ -51,7 +51,7 @@
   - Live Website URL Audit (`backend/app/url_audit.py`) with SSRF protection, 5s timeout, and 512 KB cap (`backend/tests/test_url_audit.py`: 4 tests pass).
 - **Incomplete Acceptance Criteria:**
   - Business owner has not yet reviewed and approved active services in `/admin/services` (draft services are excluded from recommendations).
-  - Profile contradiction/conflict detection (`EVAL-011`) is not implemented.
+  - Profile contradiction/conflict detection (`EVAL-011`) is deterministically implemented (`sales_intelligence.py`, `test_eval_contradiction_detection.py`), with live Gemini multi-turn evaluation and admin conflict badge UI remaining open.
 
 ### M3 — Knowledge, Handoffs & Admin Operations
 - **Status:** **Partial**
@@ -124,7 +124,7 @@
 
 ## 3. Git & Verification Context
 
-- **Current Development Branch:** `feature/website-assistant-integration` (HEAD `9a208c9`; see [`docs/27-website-integration-progress.md`](27-website-integration-progress.md))
+- **Current Development Branch:** `feature/website-assistant-integration` (HEAD `85357d0`; see [`docs/27-website-integration-progress.md`](27-website-integration-progress.md))
 - **Stable Checkpoint Tag:** `v0.4.0` (`c9be46f` on `main`)
 - **CI Workflow (`.github/workflows/ci.yml`):** Runs `python -m pytest -q` (backend) and `npm run build` (frontend) on `main` pushes/PRs. *(Note: `test_privacy_and_retention.py` was updated on `main`/`c9be46f` to record `AIUsageLog` deterministically when `LLM_API_KEY` is unset in CI.)*
 - **Latest Observed Local Verification (on `feature/m3-admin-operations`):**
@@ -146,7 +146,7 @@
 | **ISS-06** | Admin live prompt/tone management (`prompt_versions`, `app_settings` + `/admin/prompts`) | **M3** (Phase B) | **Implemented** *(Phases 1–3.1 complete; PG staging concurrency & E2E open)* | `014` & `015` migrations, `prompts_manager.py`, `/api/admin/prompts*`, `/admin/prompts` UI, 81 backend tests + `admin-prompts.test.tsx` + `next lint`/`build` pass |
 | **ISS-07** | Admin user management UI (`/admin/users` + `/api/admin/users`) | **M3** (Phase E) | **Implemented** *(Phases 1–2 complete; PG staging & E2E open)* | `016`, `/api/admin/users*`, `must_change_password` enforcement, `/admin/users` UI, `test_admin_users.py` + `admin-users.test.tsx` + `next lint`/`build` |
 | **ISS-08** | Frontend automated tests (component + Playwright E2E) | **M5** | **Partial** | Vitest + RTL `test:unit` exists (`admin-auth.test.tsx`, `admin-lib.test.ts`, `admin-prompts.test.tsx`, `admin-users.test.tsx`, `smoke.test.tsx`, `use-visitor-chat.test.ts` [8 passing], and extracted visitor-chat component tests `formatted-message`, `chat-icon`, `handoff-card`, `message-list`, `chat-composer` [25 passing]); Playwright E2E and full `page.tsx` integration tests remain outstanding |
-| **ISS-09** | Automated AI evaluation suite (`EVAL-001`–`EVAL-015`) | **M5** | **Not Started** | `docs/13-testing-evaluation.md` |
+| **ISS-09** | Automated AI evaluation suite (`EVAL-001`–`EVAL-015`) | **M5** | **Partial** | Offline regression suite (`test_eval_scenarios.py`, `test_eval_contradiction_detection.py`) covers `EVAL-001`–`015` deterministically; live Gemini evaluation remains open |
 | **ISS-10** | Bangla & Banglish live response quality evaluation with fluent speakers | **M5** | **Not Started** | `FR-022`, `milestone.md` |
 | **ISS-11** | Production deployment topology, TLS, monitoring, backups, and embeddable widget | **M6** | **Blocked** | `docs/09`, `docs/12` (blocked on M4 & M5) |
 

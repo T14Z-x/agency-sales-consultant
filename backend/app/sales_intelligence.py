@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import json
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -12,6 +13,7 @@ from app.models import (
     HandoffRequest,
     KnowledgeDocument,
     Lead,
+    LeadNote,
     ProfileFact,
     ServiceCatalog,
 )
@@ -102,17 +104,289 @@ def _tokenize(text: str) -> set[str]:
     return set(_TOKEN_RE.findall(text.casefold()))
 
 
+_EXPLICIT_CORRECTION_PHRASES = (
+    "actually",
+    "sorry",
+    "i meant",
+    "we meant",
+    "correction",
+    "changed my mind",
+    "changed our mind",
+    "not a ",
+    "no longer",
+    "instead of",
+    "rather than",
+    "আসলে",
+    "ভুল বলেছি",
+    "সরি",
+    "asole",
+    "bhul bolechi",
+    "mane",
+    "na eta",
+)
+
+_MAX_ADDITIVE_FACT_CHARS = 500
+
+_CONCEPT_ALIAS_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("ecommerce", ("ecommerce", "e-commerce", "online store", "online shop", "webstore")),
+    ("apparel", ("apparel", "fashion", "clothing")),
+    ("online_sales", ("sell online", "online orders", "accept online orders", "online sales")),
+    ("healthcare", ("healthcare", "medical", "clinic")),
+)
+
+_CLAUSE_SPLIT_RE = re.compile(r"[.!?\n;]+|\band\b|\bbut\b|\bebong\b|\bkintu\b", re.IGNORECASE)
+
+_ADDITIVE_FIELDS = frozenset(
+    {
+        "required_features",
+        "service_interest_area",
+        "current_channels_or_tools",
+        "design_preferences",
+    }
+)
+
+_SCALAR_UPDATE_FIELDS = frozenset({"budget_signal", "timeline"})
+
+_IDENTITY_OR_DIRECTIONAL_FIELDS = frozenset(
+    {
+        "business_type",
+        "industry",
+        "target_audience",
+        "website_goal",
+        "company_name",
+        "engagement_model_preference",
+    }
+)
+
+_PLANNING_STATUS_TOKENS = frozenset({"planning", "idea", "concept", "prelaunch", "starting"})
+_LAUNCHED_STATUS_TOKENS = frozenset({"launched", "live", "existing", "running", "active"})
+
+
+class FactChangeClassification(BaseModel):
+    kind: str  # "unchanged" | "explicit_correction" | "expanded_requirement" | "normal_update" | "contradiction"
+    resolved_value: str
+
+
+class ProfileConflict(BaseModel):
+    field_name: str
+    previous_value: str
+    new_value: str
+
+
+def _normalize_fact_value(value: str) -> str:
+    return " ".join(value.casefold().split())
+
+
+def _has_explicit_correction(text: str | None) -> bool:
+    if not text:
+        return False
+    lowered = text.casefold()
+    return any(phrase in lowered for phrase in _EXPLICIT_CORRECTION_PHRASES)
+
+
+_UNICODE_WORD_RE = re.compile(r"[^\W_]{2,}", re.UNICODE)
+
+
+def _unicode_tokens(text: str) -> set[str]:
+    return set(_UNICODE_WORD_RE.findall(text.casefold()))
+
+
+def _is_field_explicitly_corrected(
+    old_value: str,
+    new_value: str,
+    *,
+    evidence_quote: str | None = None,
+    latest_user_message: str | None = None,
+) -> bool:
+    """Scope explicit correction detection to field evidence or its matching clause."""
+    if _has_explicit_correction(evidence_quote):
+        return True
+    if not latest_user_message or not _has_explicit_correction(latest_user_message):
+        return False
+
+    field_tokens = (_unicode_tokens(old_value) | _unicode_tokens(new_value)) - {
+        "the",
+        "and",
+        "for",
+        "our",
+        "with",
+        "only",
+    }
+    old_norm = _normalize_fact_value(old_value)
+    new_norm = _normalize_fact_value(new_value)
+
+    for clause in _CLAUSE_SPLIT_RE.split(latest_user_message):
+        if not _has_explicit_correction(clause):
+            continue
+        clause_norm = _normalize_fact_value(clause)
+        if (old_norm and old_norm in clause_norm) or (
+            new_norm and new_norm in clause_norm
+        ):
+            return True
+        if field_tokens and (_unicode_tokens(clause) & field_tokens):
+            return True
+    return False
+
+
+def _canonical_concept_tokens(value: str) -> set[str]:
+    lowered = _normalize_fact_value(value)
+    tokens = _tokenize(value) - {"store", "shop", "brand", "business", "website"}
+    matched_canonicals: set[str] = set()
+    matched_alias_parts: set[str] = set()
+    for canonical, aliases in _CONCEPT_ALIAS_GROUPS:
+        for alias in aliases:
+            if alias in lowered:
+                matched_canonicals.add(canonical)
+                matched_alias_parts.update(_tokenize(alias))
+    return (tokens - matched_alias_parts) | matched_canonicals
+
+
+def _is_lifecycle_status_conflict(old_value: str, new_value: str) -> bool:
+    old_tokens = _tokenize(old_value)
+    new_tokens = _tokenize(new_value)
+    return (
+        bool(old_tokens & _PLANNING_STATUS_TOKENS)
+        and bool(new_tokens & _LAUNCHED_STATUS_TOKENS)
+    ) or (
+        bool(old_tokens & _LAUNCHED_STATUS_TOKENS)
+        and bool(new_tokens & _PLANNING_STATUS_TOKENS)
+    )
+
+
+def classify_fact_change(
+    field_name: str,
+    old_value: str,
+    new_value: str,
+    *,
+    evidence_quote: str | None = None,
+    latest_user_message: str | None = None,
+) -> FactChangeClassification:
+    """Classify a changed profile fact as correction, expansion, update, or contradiction."""
+    if _normalize_fact_value(old_value) == _normalize_fact_value(new_value):
+        return FactChangeClassification(kind="unchanged", resolved_value=old_value)
+
+    if _is_field_explicitly_corrected(
+        old_value,
+        new_value,
+        evidence_quote=evidence_quote,
+        latest_user_message=latest_user_message,
+    ):
+        return FactChangeClassification(
+            kind="explicit_correction", resolved_value=new_value
+        )
+
+    if _is_lifecycle_status_conflict(old_value, new_value):
+        return FactChangeClassification(
+            kind="contradiction", resolved_value=old_value
+        )
+
+    old_tokens = _tokenize(old_value) - {"only", "just"}
+    new_tokens = _tokenize(new_value) - {"only", "just"}
+
+    if field_name in _ADDITIVE_FIELDS:
+        if old_tokens and old_tokens.issubset(new_tokens):
+            capped = new_value[:_MAX_ADDITIVE_FACT_CHARS].strip()
+            return FactChangeClassification(
+                kind="expanded_requirement", resolved_value=capped
+            )
+        if new_tokens and new_tokens.issubset(old_tokens):
+            return FactChangeClassification(
+                kind="unchanged", resolved_value=old_value
+            )
+        merged = f"{old_value}; {new_value}"
+        if len(merged) > _MAX_ADDITIVE_FACT_CHARS:
+            return FactChangeClassification(
+                kind="unchanged", resolved_value=old_value
+            )
+        return FactChangeClassification(
+            kind="expanded_requirement",
+            resolved_value=merged,
+        )
+
+    if field_name in _SCALAR_UPDATE_FIELDS:
+        return FactChangeClassification(
+            kind="normal_update", resolved_value=new_value
+        )
+
+    if field_name in _IDENTITY_OR_DIRECTIONAL_FIELDS:
+        if old_tokens and new_tokens and old_tokens.issubset(new_tokens):
+            return FactChangeClassification(
+                kind="normal_update", resolved_value=new_value
+            )
+        old_concepts = _canonical_concept_tokens(old_value)
+        new_concepts = _canonical_concept_tokens(new_value)
+        if old_concepts and old_concepts == new_concepts:
+            return FactChangeClassification(
+                kind="normal_update", resolved_value=new_value
+            )
+        return FactChangeClassification(
+            kind="contradiction", resolved_value=old_value
+        )
+
+    return FactChangeClassification(kind="normal_update", resolved_value=new_value)
+
+
+def _as_utc(value: datetime | None) -> datetime:
+    if value is None:
+        return datetime.min.replace(tzinfo=timezone.utc)
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def get_unresolved_conflicts(lead: Lead) -> list[ProfileConflict]:
+    """Return active unresolved profile contradictions recorded on LeadNote entries."""
+    fact_status = {f.field_name: f.confirmation_status for f in lead.facts}
+    conflicts_by_field: dict[str, ProfileConflict] = {}
+    ordered_notes = sorted(
+        lead.notes,
+        key=lambda n: (_as_utc(n.created_at), n.id or ""),
+    )
+    for note in ordered_notes:
+        body = note.body or ""
+        if body.startswith("[CONFLICT:"):
+            json_match = re.match(r"^\[CONFLICT:([a-z0-9_]+)\]\s+(\{.*\})$", body)
+            if json_match:
+                field_name, raw_json = json_match.groups()
+                try:
+                    payload = json.loads(raw_json)
+                    prev_val = str(payload.get("previous", ""))
+                    new_val = str(payload.get("new", ""))
+                except (ValueError, TypeError):
+                    continue
+            else:
+                legacy_match = re.match(
+                    r"^\[CONFLICT:([a-z0-9_]+)\]\s*Previous:\s*'([^']*)'\s*\|\s*New:\s*'([^']*)'",
+                    body,
+                )
+                if not legacy_match:
+                    continue
+                field_name, prev_val, new_val = legacy_match.groups()
+            if fact_status.get(field_name) not in ("confirmed", "corrected"):
+                conflicts_by_field[field_name] = ProfileConflict(
+                    field_name=field_name,
+                    previous_value=prev_val,
+                    new_value=new_val,
+                )
+        elif body.startswith("[RESOLVED:"):
+            match = re.match(r"^\[RESOLVED:([a-z0-9_]+)\]", body)
+            if match:
+                conflicts_by_field.pop(match.group(1), None)
+    return list(conflicts_by_field.values())
+
+
 def upsert_lead_and_merge_facts(
     db: Session,
     *,
     conversation_id: str,
     extracted: ExtractedProfileUpdate,
     evidence_message_id: str | None,
+    latest_user_message: str | None = None,
 ) -> Lead:
     now = datetime.now(timezone.utc)
     lead = db.execute(
         select(Lead)
-        .options(selectinload(Lead.facts))
+        .options(selectinload(Lead.facts), selectinload(Lead.notes))
         .where(Lead.conversation_id == conversation_id)
     ).scalar_one_or_none()
 
@@ -128,6 +402,25 @@ def upsert_lead_and_merge_facts(
         db.flush()
 
     existing_by_field = {fact.field_name: fact for fact in lead.facts}
+    active_conflicts = {
+        c.field_name: c for c in get_unresolved_conflicts(lead)
+    }
+    explicitly_corrected_fields: set[str] = set()
+
+    def _next_note_timestamp() -> datetime:
+        latest = max((_as_utc(n.created_at) for n in lead.notes), default=now)
+        return max(now, latest + timedelta(milliseconds=1))
+
+    def _append_note(body: str) -> None:
+        note = LeadNote(
+            id=uuid.uuid4().hex,
+            lead_id=lead.id,
+            author_user_id=None,
+            body=body,
+            created_at=_next_note_timestamp(),
+        )
+        db.add(note)
+        lead.notes.append(note)
 
     for field_name in EXTRACTED_FIELD_NAMES:
         item: ExtractedField | None = getattr(extracted, field_name)
@@ -160,19 +453,68 @@ def upsert_lead_and_merge_facts(
             existing.source == "conversation"
             and existing.confirmation_status == "unconfirmed"
         ):
-            existing.value_text = value
+            classification = classify_fact_change(
+                field_name,
+                existing.value_text,
+                value,
+                evidence_quote=quote,
+                latest_user_message=latest_user_message,
+            )
+            if classification.kind == "unchanged":
+                continue
+            if classification.kind == "contradiction":
+                current_conflict = active_conflicts.get(field_name)
+                if (
+                    current_conflict is not None
+                    and current_conflict.previous_value == existing.value_text
+                    and current_conflict.new_value == value
+                ):
+                    continue
+                payload = json.dumps(
+                    {"previous": existing.value_text, "new": value},
+                    ensure_ascii=False,
+                )
+                _append_note(f"[CONFLICT:{field_name}] {payload}")
+                active_conflicts[field_name] = ProfileConflict(
+                    field_name=field_name,
+                    previous_value=existing.value_text,
+                    new_value=value,
+                )
+                continue
+
+            previous_value = existing.value_text
+            existing.value_text = classification.resolved_value
             existing.evidence_message_id = evidence_message_id
             existing.evidence_quote = quote
             existing.updated_at = now
+            if classification.kind == "explicit_correction":
+                existing.confidence = 0.85
+                explicitly_corrected_fields.add(field_name)
+                active_conflicts.pop(field_name, None)
+                _append_note(
+                    f"[RESOLVED:{field_name}] Confirmed correction: '{previous_value}' -> '{classification.resolved_value}'"
+                )
+            elif classification.kind == "normal_update":
+                _append_note(
+                    f"[UPDATED:{field_name}] '{previous_value}' -> '{classification.resolved_value}'"
+                )
 
-    # Sync non-empty contact fields onto Lead if not yet set by an operator
-    if not lead.contact_name and extracted.contact_name:
+    # Sync non-empty contact fields onto Lead when empty or explicitly corrected
+    if extracted.contact_name and (
+        not lead.contact_name or "contact_name" in explicitly_corrected_fields
+    ):
         lead.contact_name = extracted.contact_name.value.strip()[:255]
-    if not lead.contact_email and extracted.contact_email:
+    if extracted.contact_email and (
+        not lead.contact_email or "contact_email" in explicitly_corrected_fields
+    ):
         lead.contact_email = extracted.contact_email.value.strip()[:255]
-    if not lead.contact_phone and extracted.contact_phone:
+    if extracted.contact_phone and (
+        not lead.contact_phone or "contact_phone" in explicitly_corrected_fields
+    ):
         lead.contact_phone = extracted.contact_phone.value.strip()[:64]
-    if not lead.company_name and extracted.company_name:
+    if extracted.company_name and (
+        not lead.company_name or "company_name" in explicitly_corrected_fields
+    ):
         lead.company_name = extracted.company_name.value.strip()[:255]
 
     lead.updated_at = now
@@ -488,6 +830,16 @@ def build_sales_context_prompt(
         lines.append(
             f"Still unknown (consider asking about ONE next if natural): {', '.join(missing[:3])}"
         )
+
+    unresolved_conflicts = get_unresolved_conflicts(lead)
+    if unresolved_conflicts:
+        lines.append(
+            "Unresolved profile contradictions (ask politely for clarification before assuming):"
+        )
+        for conflict in unresolved_conflicts:
+            lines.append(
+                f"- {conflict.field_name}: previously '{conflict.previous_value}', latest message suggests '{conflict.new_value}'."
+            )
 
     if approved_services:
         lines.append(

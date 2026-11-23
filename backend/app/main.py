@@ -780,6 +780,7 @@ def send_message(
         conversation_id=conversation_id,
         extracted=extracted,
         evidence_message_id=user_message.id,
+        latest_user_message=payload.content,
     )
     approved_services = recompute_lead_intelligence(db, lead)
     approved_knowledge = retrieve_approved_knowledge(db, payload.content)
