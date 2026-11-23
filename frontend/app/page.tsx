@@ -11,345 +11,16 @@ import {
   useRef,
   useState,
 } from 'react';
+import { useVisitorChat } from '@/lib/visitor-chat/useVisitorChat';
+import type {
+  ChatMessage,
+  IconName,
+  MessageAttachment,
+  RecentChat,
+  Theme,
+} from '@/lib/visitor-chat/types';
 
-type MessageAttachment = {
-  id: string;
-  url: string;
-  originalFilename: string;
-};
-
-type ChatMessage = {
-  id: string;
-  role: 'assistant' | 'user';
-  content: string;
-  attachment?: MessageAttachment;
-};
-
-type SelectedImage = {
-  file: File;
-  previewUrl: string;
-};
-
-type AttachmentUploadResponse = {
-  id: string;
-  url: string;
-  original_filename: string;
-};
-
-type LanguagePreference = 'auto' | 'en' | 'bn';
-type InterfaceLanguage = 'en' | 'bn';
-type SendStage = 'idle' | 'uploading' | 'working';
-type Theme = 'light' | 'dark';
-
-type ConversationResponse = {
-  id: string;
-  preferred_language: LanguagePreference;
-  messages?: Array<{
-    id: string;
-    role: 'assistant' | 'user';
-    content: string;
-    attachment?: {
-      id: string;
-      url: string;
-      original_filename: string;
-    } | null;
-  }>;
-};
-
-type RecentChat = {
-  id: string;
-  title: string;
-  updatedAt: string;
-};
-
-type AssistantMessageResponse = {
-  role: 'assistant';
-  content: string;
-  handoff_suggested?: boolean;
-  handoff_id?: string | null;
-};
-
-type ApiErrorDetail = {
-  message?: string;
-};
-
-type IconName =
-  | 'calendar'
-  | 'chat'
-  | 'check'
-  | 'chevron'
-  | 'close'
-  | 'copy'
-  | 'file'
-  | 'folder'
-  | 'help'
-  | 'image'
-  | 'layers'
-  | 'menu'
-  | 'moon'
-  | 'plus'
-  | 'send'
-  | 'shop'
-  | 'spark'
-  | 'sun'
-  | 'website';
-
-type Suggestion = {
-  id: string;
-  title: string;
-  description: string;
-  prompt: string;
-  icon: IconName;
-};
-
-type ChatCopy = {
-  agency: string;
-  assistantLabel: string;
-  auto: string;
-  bangla: string;
-  brandName: string;
-  composerHint: string;
-  composerHintImage: string;
-  conversations: string;
-  copied: string;
-  copy: string;
-  dropOverlay: string;
-  dropZoneBody: string;
-  dropZoneTitle: string;
-  english: string;
-  genericError: string;
-  greeting: string;
-  greetingSub: string;
-  handoffSub: string;
-  handoffTitle: string;
-  imageSizeError: string;
-  imageStatuses: string[];
-  imageTypeError: string;
-  imageUploadError: string;
-  languageLabel: string;
-  menu: string;
-  newChat: string;
-  navigation: string;
-  placeholder: string;
-  recentChats: string;
-  recentChatsEmpty: string;
-  closePreview: string;
-  removeImage: string;
-  attachImage: string;
-  send: string;
-  sendError: string;
-  startError: string;
-  statusUploading: string;
-  suggestionsLabel: string;
-  suggestions: Suggestion[];
-  switchToDark: string;
-  switchToLight: string;
-  talkToTeam: string;
-  textStatuses: string[];
-  you: string;
-};
-
-const apiBaseUrl = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8000';
 const RECENT_CHATS_STORAGE_KEY = 'ai_sales_recent_chats';
-const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
-const ALLOWED_IMAGE_MIME_TYPES = new Set([
-  'image/png',
-  'image/jpeg',
-  'image/webp',
-]);
-
-const chatCopy = {
-  en: {
-    agency: 'Creative, Digital & AI Agency',
-    assistantLabel: 'Consultant',
-    auto: 'Auto',
-    bangla: 'বাংলা',
-    brandName: 'AI Sales Consultant',
-    composerHint: 'Enter to send · Shift + Enter for a new line',
-    composerHintImage: 'Add a short note about your image, then send.',
-    conversations: 'Conversations',
-    copied: 'Copied',
-    copy: 'Copy reply',
-    dropOverlay: 'Drop your image to share it',
-    dropZoneBody:
-      'Drop a design, ad creative, or screenshot here, paste it, or browse.',
-    dropZoneTitle: 'Have a visual reference? Share an image',
-    english: 'English',
-    genericError: 'Something went wrong. Please try again.',
-    greeting: 'What are you looking to build or grow?',
-    greetingSub:
-      'Tell me about your business and goals across branding, marketing, websites, software, or AI automation.',
-    handoffSub:
-      'Leave your email or WhatsApp/phone and our team will review this conversation and follow up.',
-    handoffTitle: 'Connect with our team',
-    imageSizeError: 'That image is larger than 5 MB. Please choose a smaller one.',
-    imageStatuses: [
-      'Looking at your image…',
-      'Understanding the design…',
-      'Putting my thoughts together…',
-    ],
-    imageTypeError: 'Please choose a PNG, JPEG, or WebP image.',
-    imageUploadError: 'Could not upload the image. Please try again.',
-    languageLabel: 'Reply language',
-    menu: 'Open menu',
-    newChat: 'New chat',
-    navigation: 'Primary navigation',
-    placeholder: 'Tell me about your business, goals, or project…',
-    recentChats: 'Recent chats',
-    recentChatsEmpty: 'Your recent consultations on this browser will appear here.',
-    closePreview: 'Close image preview',
-    removeImage: 'Remove image',
-    attachImage: 'Attach an image',
-    send: 'Send message',
-    sendError: 'Could not send your message. Please try again.',
-    startError: 'Could not start the conversation. Please try again.',
-    statusUploading: 'Uploading your image…',
-    suggestionsLabel: 'Explore our 4 studios',
-    suggestions: [
-      {
-        id: 'brand-creative',
-        title: 'Brand & Design',
-        description: 'Identity systems, UI/UX, social & ad creatives',
-        prompt:
-          "I'm looking for branding, UI/UX design, or creative assets. What should we consider for my business?",
-        icon: 'spark',
-      },
-      {
-        id: 'digital-growth',
-        title: 'Growth & Marketing',
-        description: 'Meta/Google ads, content strategy & SEO',
-        prompt:
-          "I want to grow with Meta/Google ads, social media, or SEO. How should we plan this?",
-        icon: 'shop',
-      },
-      {
-        id: 'tech-products',
-        title: 'Web, Apps & CRM',
-        description: 'Business sites, e-commerce, web apps & CRM/ERP',
-        prompt:
-          "I need a website, e-commerce store, custom web app, or CRM/ERP system. What should we scope first?",
-        icon: 'website',
-      },
-      {
-        id: 'ai-automation',
-        title: 'AI & Automation',
-        description: 'AI sales agents, chatbots & n8n/Make workflows',
-        prompt:
-          "I'd like to explore AI chatbots, lead qualification agents, or workflow automation (n8n/Make).",
-        icon: 'layers',
-      },
-    ],
-    switchToDark: 'Switch to dark mode',
-    switchToLight: 'Switch to light mode',
-    talkToTeam: 'Talk to team',
-    textStatuses: [
-      'Reading your message…',
-      'Thinking it through…',
-      'Putting my thoughts together…',
-    ],
-    you: 'You',
-  },
-  bn: {
-    agency: 'ক্রিয়েটিভ, ডিজিটাল ও এআই এজেন্সি',
-    assistantLabel: 'কনসালট্যান্ট',
-    auto: 'স্বয়ংক্রিয়',
-    bangla: 'বাংলা',
-    brandName: 'এআই সেলস কনসালট্যান্ট',
-    composerHint: 'পাঠাতে Enter · নতুন লাইনে Shift + Enter',
-    composerHintImage: 'ছবি সম্পর্কে একটি ছোট বার্তা লিখে পাঠান।',
-    conversations: 'কথোপকথন',
-    copied: 'কপি হয়েছে',
-    copy: 'উত্তর কপি করুন',
-    dropOverlay: 'ছবিটি এখানে ছেড়ে দিন',
-    dropZoneBody:
-      'ডিজাইন, অ্যাড ক্রিয়েটিভ বা স্ক্রিনশট এখানে ফেলুন, পেস্ট করুন বা বেছে নিন।',
-    dropZoneTitle: 'কোনো ভিজ্যুয়াল রেফারেন্স থাকলে ছবি শেয়ার করুন',
-    english: 'English',
-    genericError: 'সমস্যা হয়েছে। আবার চেষ্টা করুন।',
-    greeting: 'আপনার ব্যবসা নিয়ে কী তৈরি বা বাড়াতে চান?',
-    greetingSub:
-      'ব্র্যান্ডিং, মার্কেটিং, ওয়েবসাইট, সফটওয়্যার বা এআই অটোমেশন—আপনার লক্ষ্য সম্পর্কে বলুন, আমি গুছিয়ে নিতে সাহায্য করব।',
-    handoffSub:
-      'আপনার ইমেইল বা WhatsApp/ফোন নম্বর দিন—আমাদের টিম কথোপকথনটি দেখে আপনার সাথে যোগাযোগ করবে।',
-    handoffTitle: 'আমাদের টিমের সাথে কথা বলুন',
-    imageSizeError: 'ছবিটি ৫ MB-এর বেশি। ছোট একটি ছবি বেছে নিন।',
-    imageStatuses: [
-      'আপনার ছবি দেখছি…',
-      'ডিজাইনটি বুঝছি…',
-      'উত্তর গুছিয়ে নিচ্ছি…',
-    ],
-    imageTypeError: 'PNG, JPEG বা WebP ছবি বেছে নিন।',
-    imageUploadError: 'ছবি আপলোড করা যায়নি। আবার চেষ্টা করুন।',
-    languageLabel: 'উত্তরের ভাষা',
-    menu: 'মেনু খুলুন',
-    newChat: 'নতুন চ্যাট',
-    navigation: 'প্রধান নেভিগেশন',
-    placeholder: 'আপনার ব্যবসা, লক্ষ্য বা প্রজেক্ট সম্পর্কে লিখুন…',
-    recentChats: 'সাম্প্রতিক চ্যাট',
-    recentChatsEmpty: 'এই ব্রাউজারে আপনার সাম্প্রতিক কথোপকথন এখানে দেখা যাবে।',
-    closePreview: 'ছবির প্রিভিউ বন্ধ করুন',
-    removeImage: 'ছবি সরান',
-    attachImage: 'ছবি যুক্ত করুন',
-    send: 'বার্তা পাঠান',
-    sendError: 'বার্তা পাঠানো যায়নি। আবার চেষ্টা করুন।',
-    startError: 'কথোপকথন শুরু করা যায়নি। আবার চেষ্টা করুন।',
-    statusUploading: 'ছবি আপলোড হচ্ছে…',
-    suggestionsLabel: 'আমাদের ৪টি স্টুডিও দেখুন',
-    suggestions: [
-      {
-        id: 'brand-creative',
-        title: 'ব্র্যান্ড ও ডিজাইন',
-        description: 'ব্র্যান্ড আইডেন্টিটি, UI/UX এবং ক্রিয়েটিভ অ্যাসেট',
-        prompt:
-          'আমি ব্র্যান্ডিং, UI/UX ডিজাইন বা ক্রিয়েটিভ অ্যাসেট নিয়ে আলোচনা করতে চাই। আমার ব্যবসার জন্য কী বিবেচনা করা উচিত?',
-        icon: 'spark',
-      },
-      {
-        id: 'digital-growth',
-        title: 'গ্রোথ ও মার্কেটিং',
-        description: 'Meta/Google অ্যাড, সোশ্যাল মিডিয়া ও SEO',
-        prompt:
-          'আমি Meta/Google অ্যাড, সোশ্যাল মিডিয়া বা SEO নিয়ে কাজ করতে চাই। কীভাবে পরিকল্পনা করা উচিত?',
-        icon: 'shop',
-      },
-      {
-        id: 'tech-products',
-        title: 'ওয়েব, অ্যাপ ও CRM',
-        description: 'ওয়েবসাইট, ই-কমার্স, ওয়েব অ্যাপ ও CRM/ERP',
-        prompt:
-          'আমার একটি ওয়েবসাইট, ই-কমার্স স্টোর, কাস্টম ওয়েব অ্যাপ বা CRM/ERP দরকার। শুরুতে কী কী ঠিক করা উচিত?',
-        icon: 'website',
-      },
-      {
-        id: 'ai-automation',
-        title: 'এআই ও অটোমেশন',
-        description: 'AI চ্যাটবট, সেলস এজেন্ট ও n8n/Make অটোমেশন',
-        prompt:
-          'আমি AI চ্যাটবট, সেলস এজেন্ট বা ওয়ার্কফ্লো অটোমেশন (n8n/Make) নিয়ে আলোচনা করতে চাই।',
-        icon: 'layers',
-      },
-    ],
-    switchToDark: 'ডার্ক মোডে যান',
-    switchToLight: 'লাইট মোডে যান',
-    talkToTeam: 'টিমের সাথে কথা বলুন',
-    textStatuses: [
-      'আপনার বার্তা পড়ছি…',
-      'ভেবে দেখছি…',
-      'উত্তর গুছিয়ে নিচ্ছি…',
-    ],
-    you: 'আপনি',
-  },
-} satisfies Record<InterfaceLanguage, ChatCopy>;
-
-function getInterfaceLanguage(
-  preference: LanguagePreference,
-  text: string,
-): InterfaceLanguage {
-  if (preference === 'bn' || preference === 'en') {
-    return preference;
-  }
-  return /[\u0980-\u09FF]/.test(text) ? 'bn' : 'en';
-}
 
 function Icon({
   name,
@@ -572,39 +243,15 @@ function FormattedMessage({ content }: { content: string }) {
 }
 
 export default function Home() {
-  const [languagePreference, setLanguagePreference] =
-    useState<LanguagePreference>('auto');
-  const [conversationId, setConversationId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [input, setInput] = useState('');
-  const [selectedImage, setSelectedImage] = useState<SelectedImage | null>(null);
-  const [sending, setSending] = useState(false);
-  const [sendStage, setSendStage] = useState<SendStage>('idle');
-  const [sendingWithImage, setSendingWithImage] = useState(false);
-  const [statusTick, setStatusTick] = useState(0);
-  const [error, setError] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [lightbox, setLightbox] = useState<MessageAttachment | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [theme, setTheme] = useState<Theme>('light');
-  const [showHandoffForm, setShowHandoffForm] = useState(false);
-  const [handoffSubmitted, setHandoffSubmitted] = useState(false);
-  const [handoffName, setHandoffName] = useState('');
-  const [handoffEmail, setHandoffEmail] = useState('');
-  const [handoffPhone, setHandoffPhone] = useState('');
-  const [handoffConsent, setHandoffConsent] = useState(false);
-  const [handoffSaving, setHandoffSaving] = useState(false);
-  const [policyVersion, setPolicyVersion] = useState('privacy_policy_v1');
   const [showPrivacyModal, setShowPrivacyModal] = useState(false);
-  const [privacyNoticeMsg, setPrivacyNoticeMsg] = useState<string | null>(null);
-  const [privacyBusy, setPrivacyBusy] = useState(false);
-  const [aiConsentWithdrawn, setAiConsentWithdrawn] = useState(false);
   const [recentChats, setRecentChats] = useState<RecentChat[]>([]);
   const [loadingChatId, setLoadingChatId] = useState<string | null>(null);
 
-  const pendingMessageId = useRef<string | null>(null);
-  const pendingAttachment = useRef<MessageAttachment | null>(null);
   const dragDepth = useRef(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -613,20 +260,94 @@ export default function Home() {
   const lightboxCloseRef = useRef<HTMLButtonElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
-  const latestMessage = messages[messages.length - 1]?.content ?? '';
-  const interfaceLanguage = getInterfaceLanguage(
-    languagePreference,
-    input || latestMessage,
-  );
-  const copy = chatCopy[interfaceLanguage];
-  const isLanding = messages.length === 0;
-  const canSend = !sending && input.trim().length > 0;
+  function removeRecentChat(id: string) {
+    setRecentChats((current) => {
+      const next = current.filter((item) => item.id !== id);
+      try {
+        localStorage.setItem(RECENT_CHATS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
+  }
 
-  const statusList = sendingWithImage ? copy.imageStatuses : copy.textStatuses;
-  const statusText =
-    sendStage === 'uploading'
-      ? copy.statusUploading
-      : statusList[Math.min(statusTick, statusList.length - 1)];
+  function saveRecentChat(id: string, titleText: string) {
+    const trimmed = titleText.trim().slice(0, 48) || 'Consultation';
+    setRecentChats((current) => {
+      const existing = current.find((item) => item.id === id);
+      const nextItem: RecentChat = {
+        id,
+        title: existing?.title || trimmed,
+        updatedAt: new Date().toISOString(),
+      };
+      const next = [nextItem, ...current.filter((item) => item.id !== id)].slice(
+        0,
+        10,
+      );
+      try {
+        localStorage.setItem(RECENT_CHATS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage errors.
+      }
+      return next;
+    });
+  }
+
+  const {
+    languagePreference,
+    setLanguagePreference,
+    conversationId,
+    messages,
+    input,
+    setInput,
+    selectedImage,
+    sending,
+    scanningLocalImage,
+    statusText,
+    error,
+    setError,
+    interfaceLanguage,
+    copy,
+    canSend,
+    showHandoffForm,
+    setShowHandoffForm,
+    handoffSubmitted,
+    handoffName,
+    setHandoffName,
+    handoffEmail,
+    setHandoffEmail,
+    handoffPhone,
+    setHandoffPhone,
+    handoffConsent,
+    setHandoffConsent,
+    handoffSaving,
+    policyVersion,
+    privacyNoticeMsg,
+    privacyBusy,
+    aiConsentWithdrawn,
+    clearSelectedImage,
+    clearPendingMessageId,
+    startNewChat: resetVisitorChat,
+    acceptImageFile: acceptVisitorImageFile,
+    loadConversation,
+    openHandoffConversation,
+    submitMessage,
+    submitHandoff,
+    toggleAiConsent,
+    exportConversationData,
+    deleteConversationData,
+  } = useVisitorChat({
+    onConversationUsed: saveRecentChat,
+    onConversationUnavailable: removeRecentChat,
+    onImageCleared: () => {
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+    },
+  });
+
+  const isLanding = messages.length === 0;
 
   useEffect(() => {
     if (!sidebarOpen) {
@@ -676,25 +397,6 @@ export default function Home() {
   }, [input]);
 
   useEffect(() => {
-    if (sendStage !== 'working') {
-      setStatusTick(0);
-      return;
-    }
-    const timer = window.setInterval(() => {
-      setStatusTick((tick) => tick + 1);
-    }, 2600);
-    return () => window.clearInterval(timer);
-  }, [sendStage]);
-
-  useEffect(() => {
-    return () => {
-      if (selectedImage) {
-        URL.revokeObjectURL(selectedImage.previewUrl);
-      }
-    };
-  }, [selectedImage]);
-
-  useEffect(() => {
     const applied = document.documentElement.getAttribute('data-theme');
     setTheme(applied === 'dark' ? 'dark' : 'light');
     try {
@@ -708,96 +410,16 @@ export default function Home() {
     } catch {
       // Ignore storage errors in private browsing.
     }
-    void fetch(`${apiBaseUrl}/api/privacy/policy`)
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { policy_version?: string } | null) => {
-        if (data?.policy_version) {
-          setPolicyVersion(data.policy_version);
-        }
-      })
-      .catch(() => undefined);
   }, []);
-
-  function saveRecentChat(id: string, titleText: string) {
-    const trimmed = titleText.trim().slice(0, 48) || 'Consultation';
-    setRecentChats((current) => {
-      const existing = current.find((item) => item.id === id);
-      const nextItem: RecentChat = {
-        id,
-        title: existing?.title || trimmed,
-        updatedAt: new Date().toISOString(),
-      };
-      const next = [nextItem, ...current.filter((item) => item.id !== id)].slice(
-        0,
-        10,
-      );
-      try {
-        localStorage.setItem(RECENT_CHATS_STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // Ignore storage errors.
-      }
-      return next;
-    });
-  }
 
   async function openRecentChat(id: string) {
     if (sending || loadingChatId) return;
     setLoadingChatId(id);
-    setError(null);
     try {
-      const response = await fetch(`${apiBaseUrl}/api/conversations/${id}`, {
-        credentials: 'include',
-      });
-      if (!response.ok) {
-        if (
-          response.status === 401 ||
-          response.status === 403 ||
-          response.status === 404
-        ) {
-          setRecentChats((current) => {
-            const next = current.filter((item) => item.id !== id);
-            try {
-              localStorage.setItem(
-                RECENT_CHATS_STORAGE_KEY,
-                JSON.stringify(next),
-              );
-            } catch {
-              // Ignore
-            }
-            return next;
-          });
-          if (response.status === 401 || response.status === 403) {
-            throw new Error(
-              interfaceLanguage === 'bn'
-                ? 'এই সেশনের মেয়াদ শেষ হয়ে গেছে। অনুগ্রহ করে নতুন চ্যাট শুরু করুন।'
-                : 'This chat session has expired. Please start a new chat.',
-            );
-          }
-        }
-        throw new Error(copy.genericError);
+      const loaded = await loadConversation(id);
+      if (loaded) {
+        setSidebarOpen(false);
       }
-      const data: ConversationResponse = await response.json();
-      setConversationId(data.id);
-      setLanguagePreference(data.preferred_language ?? 'auto');
-      setMessages(
-        (data.messages ?? []).map((msg) => ({
-          id: msg.id,
-          role: msg.role,
-          content: msg.content,
-          attachment: msg.attachment
-            ? {
-                id: msg.attachment.id,
-                url: `${apiBaseUrl}${msg.attachment.url}`,
-                originalFilename: msg.attachment.original_filename,
-              }
-            : undefined,
-        })),
-      );
-      setShowHandoffForm(false);
-      setHandoffSubmitted(false);
-      setSidebarOpen(false);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : copy.genericError);
     } finally {
       setLoadingChatId(null);
     }
@@ -805,44 +427,7 @@ export default function Home() {
 
   async function openHandoffManually() {
     setSidebarOpen(false);
-    setError(null);
-    if (!conversationId) {
-      try {
-        let res = await fetch(`${apiBaseUrl}/api/conversations`, {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ preferred_language: languagePreference }),
-        });
-        if (res.status === 401) {
-          res = await fetch(`${apiBaseUrl}/api/conversations`, {
-            method: 'POST',
-            credentials: 'include',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ preferred_language: languagePreference }),
-          });
-        }
-        if (!res.ok) throw new Error(copy.startError);
-        const created: ConversationResponse = await res.json();
-        setConversationId(created.id);
-        saveRecentChat(created.id, copy.talkToTeam);
-        setMessages([
-          {
-            id: crypto.randomUUID(),
-            role: 'assistant',
-            content:
-              interfaceLanguage === 'bn'
-                ? 'অবশ্যই! নিচের ফর্মে আপনার নাম ও যোগাযোগের তথ্য দিলে আমাদের টিম আপনার সাথে যোগাযোগ করবে।'
-                : 'Of course! Share your contact details below and our team will follow up with you shortly.',
-          },
-        ]);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : copy.startError);
-        return;
-      }
-    }
-    setHandoffSubmitted(false);
-    setShowHandoffForm(true);
+    await openHandoffConversation();
   }
 
   useEffect(() => {
@@ -863,49 +448,16 @@ export default function Home() {
     }
   }
 
-  function clearSelectedImage() {
-    setSelectedImage(null);
-    pendingAttachment.current = null;
-    if (fileInputRef.current) {
-      fileInputRef.current.value = '';
-    }
-  }
-
   function startNewChat() {
-    if (sending) {
-      return;
+    if (resetVisitorChat()) {
+      setSidebarOpen(false);
     }
-    setConversationId(null);
-    setMessages([]);
-    setInput('');
-    setError(null);
-    setShowHandoffForm(false);
-    setHandoffSubmitted(false);
-    setHandoffName('');
-    setHandoffEmail('');
-    setHandoffPhone('');
-    setHandoffConsent(false);
-    setAiConsentWithdrawn(false);
-    setPrivacyNoticeMsg(null);
-    pendingMessageId.current = null;
-    clearSelectedImage();
-    setSidebarOpen(false);
   }
 
   function acceptImageFile(file: File) {
-    if (!ALLOWED_IMAGE_MIME_TYPES.has(file.type)) {
-      setError(copy.imageTypeError);
-      return;
+    if (acceptVisitorImageFile(file)) {
+      textareaRef.current?.focus();
     }
-    if (file.size > MAX_UPLOAD_BYTES) {
-      setError(copy.imageSizeError);
-      return;
-    }
-    setError(null);
-    pendingMessageId.current = null;
-    pendingAttachment.current = null;
-    setSelectedImage({ file, previewUrl: URL.createObjectURL(file) });
-    textareaRef.current?.focus();
   }
 
   function handleFileInputChange(event: ChangeEvent<HTMLInputElement>) {
@@ -983,7 +535,7 @@ export default function Home() {
     if (sending) {
       return;
     }
-    pendingMessageId.current = null;
+    clearPendingMessageId();
     setInput(prompt);
     setSidebarOpen(false);
     textareaRef.current?.focus();
@@ -998,346 +550,29 @@ export default function Home() {
     }
   }
 
-  async function submitMessage() {
-    const content = input.trim();
-    if (!content || sending) {
-      return;
-    }
-
-    const turnLanguage = getInterfaceLanguage(languagePreference, content);
-    const turnCopy = chatCopy[turnLanguage];
-    const imageForTurn = selectedImage;
-    const localMessageId = crypto.randomUUID();
-
-    setMessages((current) => [
-      ...current,
-      {
-        id: localMessageId,
-        role: 'user',
-        content,
-        attachment: imageForTurn
-          ? {
-              id: 'local-preview',
-              url: imageForTurn.previewUrl,
-              originalFilename: imageForTurn.file.name,
-            }
-          : undefined,
-      },
-    ]);
-    setSending(true);
-    setSendingWithImage(imageForTurn !== null);
-    setSendStage(
-      imageForTurn !== null && pendingAttachment.current === null
-        ? 'uploading'
-        : 'working',
-    );
-    setError(null);
-
-    try {
-      let activeConversationId = conversationId;
-      if (!activeConversationId) {
-        let createResponse = await fetch(`${apiBaseUrl}/api/conversations`, {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            title: 'Website consultation',
-            preferred_language: languagePreference,
-          }),
-        });
-        if (createResponse.status === 401) {
-          createResponse = await fetch(`${apiBaseUrl}/api/conversations`, {
-            method: 'POST',
-            credentials: 'include',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              title: 'Website consultation',
-              preferred_language: languagePreference,
-            }),
-          });
-        }
-        if (!createResponse.ok) {
-          if (createResponse.status === 429) {
-            const retryAfter = createResponse.headers.get('Retry-After');
-            throw new Error(
-              interfaceLanguage === 'bn'
-                ? `অনেকগুলো অনুরোধ পাঠানো হয়েছে। অনুগ্রহ করে ${retryAfter ?? 'কিছু'} সেকেন্ড পরে আবার চেষ্টা করুন।`
-                : `Too many requests. Please wait ${retryAfter ?? 'a few'} seconds before trying again.`,
-            );
-          }
-          throw new Error(turnCopy.startError);
-        }
-        const conversation: ConversationResponse = await createResponse.json();
-        activeConversationId = conversation.id;
-        setConversationId(activeConversationId);
-        saveRecentChat(activeConversationId, content);
-      } else {
-        saveRecentChat(activeConversationId, content);
-      }
-
-      let uploadedAttachment = pendingAttachment.current;
-      if (imageForTurn && !uploadedAttachment) {
-        const formData = new FormData();
-        formData.append('file', imageForTurn.file);
-        const uploadResponse = await fetch(
-          `${apiBaseUrl}/api/conversations/${activeConversationId}/attachments`,
-          { method: 'POST', body: formData, credentials: 'include' },
-        );
-        if (!uploadResponse.ok) {
-          const uploadError: { detail?: string } = await uploadResponse
-            .json()
-            .catch(() => ({}));
-          throw new Error(
-            typeof uploadError.detail === 'string'
-              ? uploadError.detail
-              : turnCopy.imageUploadError,
-          );
-        }
-        const attachmentPayload: AttachmentUploadResponse =
-          await uploadResponse.json();
-        uploadedAttachment = {
-          id: attachmentPayload.id,
-          url: `${apiBaseUrl}${attachmentPayload.url}`,
-          originalFilename: attachmentPayload.original_filename,
-        };
-        pendingAttachment.current = uploadedAttachment;
-      }
-      setSendStage('working');
-
-      const clientMessageId = pendingMessageId.current ?? crypto.randomUUID();
-      pendingMessageId.current = clientMessageId;
-      const messageResponse = await fetch(
-        `${apiBaseUrl}/api/conversations/${activeConversationId}/messages`,
-        {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            client_message_id: clientMessageId,
-            content,
-            preferred_language: languagePreference,
-            attachment_id: uploadedAttachment?.id ?? null,
-          }),
-        },
-      );
-      if (!messageResponse.ok) {
-        if (messageResponse.status === 429) {
-          const retryAfter = messageResponse.headers.get('Retry-After');
-          throw new Error(
-            interfaceLanguage === 'bn'
-              ? `আপনি খুব দ্রুত বার্তা পাঠাচ্ছেন। অনুগ্রহ করে ${retryAfter ?? 'কিছু'} সেকেন্ড অপেক্ষা করে আবার চেষ্টা করুন।`
-              : `You are sending messages too quickly. Please try again in ${retryAfter ?? 'a few'} seconds.`,
-          );
-        }
-        const errorBody: { detail?: string | { message?: string; code?: string } } =
-          await messageResponse.json().catch(() => ({}));
-        if (typeof errorBody.detail === 'object' && errorBody.detail !== null) {
-          if (errorBody.detail.code === 'ai_consent_withdrawn') {
-            setAiConsentWithdrawn(true);
-          }
-          throw new Error(errorBody.detail.message ?? turnCopy.sendError);
-        }
-        throw new Error(errorBody.detail ?? turnCopy.sendError);
-      }
-
-      const assistantMessage: AssistantMessageResponse =
-        await messageResponse.json();
-      pendingMessageId.current = null;
-      const sentAttachment = uploadedAttachment ?? undefined;
-      clearSelectedImage();
-      setMessages((current) => [
-        ...current.map((message) =>
-          message.id === localMessageId
-            ? { ...message, attachment: sentAttachment }
-            : message,
-        ),
-        {
-          id: crypto.randomUUID(),
-          role: 'assistant',
-          content: assistantMessage.content,
-        },
-      ]);
-      if (assistantMessage.handoff_suggested && !handoffSubmitted) {
-        setShowHandoffForm(true);
-      }
-      setInput('');
-    } catch (requestError) {
-      setMessages((current) =>
-        current.filter((message) => message.id !== localMessageId),
-      );
-      setError(
-        requestError instanceof Error
-          ? requestError.message
-          : turnCopy.genericError,
-      );
-    } finally {
-      setSending(false);
-      setSendStage('idle');
-    }
-  }
-
-  async function handleHandoffSubmit(event: FormEvent<HTMLFormElement>) {
+  function handleHandoffSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (
-      !conversationId ||
-      !handoffConsent ||
-      (!handoffEmail.trim() && !handoffPhone.trim())
-    ) {
-      return;
-    }
-    setHandoffSaving(true);
-    setError(null);
-    try {
-      const response = await fetch(
-        `${apiBaseUrl}/api/conversations/${conversationId}/handoff`,
-        {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            reason: 'human_requested',
-            contact_name: handoffName.trim() || null,
-            contact_email: handoffEmail.trim() || null,
-            contact_phone: handoffPhone.trim() || null,
-            follow_up_consent: handoffConsent,
-            policy_version: policyVersion,
-          }),
-        },
-      );
-      if (!response.ok) {
-        throw new Error(copy.sendError);
-      }
-      setHandoffSubmitted(true);
-      setShowHandoffForm(false);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : copy.genericError);
-    } finally {
-      setHandoffSaving(false);
-    }
-  }
-
-  async function toggleAiConsent(nextState: 'granted' | 'withdrawn') {
-    if (!conversationId || privacyBusy) return;
-    setPrivacyBusy(true);
-    setError(null);
-    setPrivacyNoticeMsg(null);
-    try {
-      const res = await fetch(
-        `${apiBaseUrl}/api/conversations/${conversationId}/consent`,
-        {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            purpose: 'chat_ai_processing',
-            state: nextState,
-            policy_version: policyVersion,
-            source: 'chat_ui',
-          }),
-        },
-      );
-      if (!res.ok) {
-        throw new Error(copy.genericError);
-      }
-      setAiConsentWithdrawn(nextState === 'withdrawn');
-      setPrivacyNoticeMsg(
-        nextState === 'withdrawn'
-          ? interfaceLanguage === 'bn'
-            ? 'এই কথোপকথনের জন্য AI প্রক্রিয়াকরণ বন্ধ করা হয়েছে। আপনি চাইলে পুনরায় চালু করতে পারেন বা আমাদের টিমের সাথে কথা বলতে পারেন।'
-            : 'AI processing is now disabled for this chat. You can re-enable it anytime or request a follow-up from our team.'
-          : interfaceLanguage === 'bn'
-            ? 'AI প্রক্রিয়াকরণ পুনরায় চালু হয়েছে।'
-            : 'AI processing has been re-enabled for this conversation.',
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : copy.genericError);
-    } finally {
-      setPrivacyBusy(false);
-    }
+    void submitHandoff();
   }
 
   async function handleExportChat() {
-    if (!conversationId || privacyBusy) return;
-    setPrivacyBusy(true);
-    setError(null);
-    try {
-      const res = await fetch(
-        `${apiBaseUrl}/api/conversations/${conversationId}/export`,
-        { credentials: 'include' },
-      );
-      if (!res.ok) {
-        throw new Error(
-          res.status === 401 || res.status === 404
-            ? interfaceLanguage === 'bn'
-              ? 'সেশনের মেয়াদ শেষ হয়েছে।'
-              : 'Session expired or conversation unavailable.'
-            : copy.genericError,
-        );
-      }
-      const data = await res.json();
-      const blob = new Blob([JSON.stringify(data, null, 2)], {
-        type: 'application/json',
-      });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `consultation-${conversationId}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : copy.genericError);
-    } finally {
-      setPrivacyBusy(false);
-    }
+    const exported = await exportConversationData();
+    if (!exported) return;
+    const blob = new Blob([JSON.stringify(exported.data, null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `consultation-${exported.conversationId}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
   }
 
   async function handleDeleteMyData() {
-    if (!conversationId || privacyBusy) return;
-    setPrivacyBusy(true);
-    setError(null);
-    setPrivacyNoticeMsg(null);
-    try {
-      const res = await fetch(
-        `${apiBaseUrl}/api/conversations/${conversationId}/privacy-request`,
-        {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ request_type: 'delete' }),
-        },
-      );
-      if (!res.ok) {
-        throw new Error(copy.genericError);
-      }
-      const payload: { outcome?: string; message?: string } = await res.json();
-      if (payload.outcome === 'deleted_immediately') {
-        const deletedId = conversationId;
-        setRecentChats((current) => {
-          const next = current.filter((item) => item.id !== deletedId);
-          try {
-            localStorage.setItem(RECENT_CHATS_STORAGE_KEY, JSON.stringify(next));
-          } catch {
-            // Ignore
-          }
-          return next;
-        });
-        startNewChat();
-        setPrivacyNoticeMsg(
-          interfaceLanguage === 'bn'
-            ? 'আপনার কথোপকথন ও সংশ্লিষ্ট ফাইলগুলো মুছে ফেলা হয়েছে।'
-            : payload.message ?? 'Your conversation and associated files have been deleted.',
-        );
-      } else {
-        setPrivacyNoticeMsg(
-          interfaceLanguage === 'bn'
-            ? 'আপনার ডেটা মুছে ফেলার অনুরোধ আমাদের টিমের পর্যালোচনার জন্য জমা হয়েছে।'
-            : payload.message ?? 'Your deletion request has been submitted for team review.',
-        );
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : copy.genericError);
-    } finally {
-      setPrivacyBusy(false);
+    const deletedId = await deleteConversationData();
+    if (deletedId) {
+      removeRecentChat(deletedId);
     }
   }
 
@@ -1356,8 +591,6 @@ export default function Home() {
       void submitMessage();
     }
   }
-
-  const scanningLocalImage = sending && sendingWithImage;
 
   return (
     <main className="app" lang={interfaceLanguage}>
@@ -1849,7 +1082,7 @@ export default function Home() {
                 aria-label={copy.placeholder}
                 disabled={sending}
                 onChange={(event) => {
-                  pendingMessageId.current = null;
+                  clearPendingMessageId();
                   setInput(event.target.value);
                 }}
                 onKeyDown={handleTextareaKeyDown}

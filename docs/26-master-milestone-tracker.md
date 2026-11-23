@@ -1,7 +1,7 @@
 # 26 — Master Milestone Tracker
 
-**Date:** 2026-11-22<br>
-**Branch:** `feature/m3-admin-operations` (HEAD `183ebd8`)<br>
+**Date:** 2026-11-23<br>
+**Branch:** `feature/website-assistant-integration` (HEAD `5016f07`)<br>
 **Stable Checkpoint Tag:** `v0.4.0` (commit `c9be46f` on `main`)<br>
 **Canonical Source of Truth:** Audited directly against `backend/` (`migrations/001`–`013`, `app/`, `tests/`), `frontend/app/`, `.github/workflows/ci.yml`, `.env.example`, and [`docs/22-project-audit-report.md`](22-project-audit-report.md).<br>
 **Preserved ADRs:** `ADR-001` (agency first), `ADR-002` (website chat first), `ADR-003` (human approval for commercial commitments), `ADR-005` (hosted-first hybrid), `ADR-007` (Gemini adapter), `ADR-008` (local image storage + visual summary).
@@ -25,7 +25,7 @@
 | **M2** | Multi-Division Sales Intelligence | **Partial** | Core extraction, scoring, matching, and URL audit implemented & unit-tested; seeded services remain `draft` pending owner approval, and `EVAL-011` contradiction detection is missing. |
 | **M3** | Knowledge, Handoffs & Admin Operations | **Partial** | Phases A & C verified; Phase D & handoffs implemented; `/api/admin/leads*` + `/api/admin/overview` lack route tests; `ISS-05`, `ISS-06` (inspection/plan only), and `ISS-07` are **Not Started**. |
 | **M4** | Security, Privacy & Pre-Launch Hardening | **Partial** | M4.1–M4.3 implemented and locally verified (68 backend tests), including all 3 M4.3 security review remediations; production prerequisites remain (pricing, staging concurrency, provider terms, retention policy). |
-| **M5** | Evaluation & Multilingual Quality Gate | **Not Started** | No `EVAL-001`–`EVAL-015` suite, no frontend unit/E2E tests, no fluent-speaker Bangla/Banglish eval, no latency/cost baselines. |
+| **M5** | Evaluation & Multilingual Quality Gate | **Not Started** | No `EVAL-001`–`EVAL-015` suite, no fluent-speaker Bangla/Banglish eval, no latency/cost baselines; Vitest + React Testing Library unit tests exist for admin functionality and the visitor chat hook, while Playwright E2E and full visitor-chat UI component tests remain outstanding. |
 | **M6** | Production Deployment & Embeddable Widget | **Blocked** | Blocked on M4 production prerequisites and M5. Only local dev `postgres` compose and CI build checks exist. |
 
 ---
@@ -66,10 +66,10 @@
   - **ISS-06 — Live Prompt / Tone Manager (`Implemented` — Phases 1–3 Complete; Phase 4 Docs/E2E Verification Pending):**
     - *Phase 1 Implemented:* Migration `014_create_prompt_versions.sql` (`prompt_versions` table + unverified `draft` baseline seeds for `human` v1 & `classic` v1), `PromptVersion` SQLAlchemy model, `CORE_SYSTEM_RULES` + `assemble_system_instruction()` separation in `backend/app/llm_adapter.py`, and `backend/tests/test_prompt_versions.py`.
     - *Phase 2 Implemented (+ Phase 2.1 & 3.1 Hardened):* `backend/app/prompts_manager.py` (active DB resolver `resolve_active_prompt()` with safe warning logs, `fallback_active`/`fallback_reason` status, deterministic validation/preview/offline test runner, optional live test gating, PostgreSQL `pg_advisory_xact_lock` + SQLite `BEGIN IMMEDIATE` + `FOR UPDATE` + `409` `IntegrityError` handling), migration `015_enforce_single_published_prompt.sql` (`uq_prompt_versions_one_published_per_style` partial unique index), `/api/admin/prompts*` endpoints in `backend/app/admin_routes.py`, `main.py` live resolution with safe fallback, and `backend/tests/test_prompt_management_api.py`.
-    - *Phase 3 Implemented:* `frontend/app/admin/prompts/page.tsx` (`/admin/prompts` overview, fallback status banner, locked core rules panel, draft editor, preview, offline/optional live test results, approval/publish/rollback confirmations preserving `409` conflict errors across state refresh, and operator read-only mode), live sidebar link in `frontend/app/admin/layout.tsx`, and typed API contracts in `frontend/app/admin/lib.ts` (`next lint` + `next build` pass; PostgreSQL staging concurrency validation & automated frontend tests in `ISS-08` remain open).
+    - *Phase 3 Implemented:* `frontend/app/admin/prompts/page.tsx` (`/admin/prompts` overview, fallback status banner, locked core rules panel, draft editor, preview, offline/optional live test results, approval/publish/rollback confirmations preserving `409` conflict errors across state refresh, and operator read-only mode), live sidebar link in `frontend/app/admin/layout.tsx`, and typed API contracts in `frontend/app/admin/lib.ts` (`next lint` + `next build` pass; `frontend/tests/unit/admin-prompts.test.tsx` added; PostgreSQL staging concurrency validation and E2E tests remain open).
   - **ISS-07 — Admin User Management (`Implemented` — Phases 1, 1.1 & 2 Complete; PG Staging & E2E Open):**
     - *Phase 1 + 1.1 Backend:* Migration `016_add_admin_must_change_password.sql`, `/api/admin/users*` endpoints and `POST /api/admin/auth/change-password` in `backend/app/admin_routes.py`, mandatory `must_change_password` enforcement (`403 password_change_required`) in `backend/app/admin_auth.py`, PostgreSQL advisory lock + `FOR UPDATE` last-admin protection, self-lockout prevention, session revocation, audit logging, and `backend/tests/test_admin_users.py`.
-    - *Phase 2 Frontend:* `frontend/app/admin/users/page.tsx` (`/admin/users` user list, create, edit, activate/deactivate, temporary password reset, session revocation), `admin`-only `Users` sidebar link + mandatory password-change gate in `frontend/app/admin/layout.tsx`, and typed helpers in `frontend/app/admin/lib.ts` (`next lint` + `next build` pass; frontend automated test suite tracked in `ISS-08`).
+    - *Phase 2 Frontend:* `frontend/app/admin/users/page.tsx` (`/admin/users` user list, create, edit, activate/deactivate, temporary password reset, session revocation), `admin`-only `Users` sidebar link + mandatory password-change gate in `frontend/app/admin/layout.tsx`, and typed helpers in `frontend/app/admin/lib.ts` (`next lint` + `next build` pass; `frontend/tests/unit/admin-users.test.tsx` added; PostgreSQL staging validation and E2E tests remain open).
 
 ### M4 — Security, Privacy & Pre-Launch Hardening *(Critical Launch Gate)*
 - **Status:** **Partial** *(local controls implemented & locally tested; production/staging gates remain)*
@@ -97,7 +97,7 @@
 - **Audit Findings (Absent):**
   - Automated `EVAL-001`–`EVAL-015` scenario suite (`ISS-09`) does not exist.
   - Fluent-speaker human evaluation of Bangla, Banglish, and English responses (`ISS-10`) has not been performed.
-  - Frontend automated tests (`ISS-08` — component or Playwright E2E) do not exist (`frontend/package.json` defines only `dev`, `build`, `start`, `lint`).
+  - Vitest + React Testing Library unit test setup (`test:unit` in `frontend/package.json`) exists with unit coverage for admin (`admin-auth.test.tsx`, `admin-lib.test.ts`, `admin-prompts.test.tsx`, `admin-users.test.tsx`), `smoke.test.tsx`, and the visitor chat hook (`use-visitor-chat.test.ts`, 8 passing), while Playwright E2E and visitor-chat UI component rendering tests remain outstanding (`ISS-08`).
   - Measured p50/p95 latency, error rate, and token cost baselines do not exist.
 
 ### M6 — Production Deployment & Embeddable Widget
@@ -107,11 +107,24 @@
   - **Present (Dev/CI only):** `docker-compose.yml` (local `postgres:16-alpine` container only) and `.github/workflows/ci.yml` (CI backend pytest + frontend build).
   - **Absent:** Production `Dockerfile`s, HTTPS/TLS termination, separate staging/production environments, PostgreSQL backup & verified restore drill, structured monitoring/alerting, and embeddable website chat widget loader restricted to registered site IDs/domains (`ISS-11`).
 
+#### Website Integration Preparation — In Progress
+- **Completed Steps (uncommitted on `feature/website-assistant-integration`, `tsc --noEmit` & `git diff --check` pass):**
+  - Phase 1: Extract shared visitor chat types and copy (`frontend/lib/visitor-chat/types.ts`, `frontend/lib/visitor-chat/copy.ts`) — **completed**.
+  - Phase 2: Extract visitor API functions into `frontend/lib/visitor-chat/api.ts` — **completed**.
+  - Phase 3: Extract visitor chat state and logic into `frontend/lib/visitor-chat/useVisitorChat.ts` — **completed**.
+  - Phase 3.1: Add focused hook tests (`frontend/tests/unit/use-visitor-chat.test.ts`) — **completed**; 8 tests passed.
+- **Planned Next Steps (Pending):**
+  - Extract reusable visitor chat UI components.
+  - Build the floating website chat widget.
+  - Define and document the website integration API and webhook contracts.
+  - Integrate with the separate agency website repository when access becomes available.
+  - Validate authentication, hosting, cross-origin behavior, and deployment.
+
 ---
 
 ## 3. Git & Verification Context
 
-- **Current Development Branch:** `feature/m3-admin-operations` (latest inspected commit prior to tracker update: `183ebd8`)
+- **Current Development Branch:** `feature/website-assistant-integration` (HEAD `5016f07`; see [`docs/27-website-integration-progress.md`](27-website-integration-progress.md))
 - **Stable Checkpoint Tag:** `v0.4.0` (`c9be46f` on `main`)
 - **CI Workflow (`.github/workflows/ci.yml`):** Runs `python -m pytest -q` (backend) and `npm run build` (frontend) on `main` pushes/PRs. *(Note: `test_privacy_and_retention.py` was updated on `main`/`c9be46f` to record `AIUsageLog` deterministically when `LLM_API_KEY` is unset in CI.)*
 - **Latest Observed Local Verification (on `feature/m3-admin-operations`):**
@@ -130,9 +143,9 @@
 | **ISS-03** | Rate limiting, token caps, and model spending controls | **M4.2** | **Implemented** *(staging/pricing open)* | `011_create_rate_limits_and_ai_usage.sql`, `rate_limit.py`, `usage_controls.py`, `/admin/usage`, `test_rate_limit_and_usage.py` |
 | **ISS-04** | Consent persistence, privacy notice, and data retention/deletion | **M4.3** | **Implemented** *(terms/policy open)* | `012` & `013` migrations, `retention.py`, `/admin/privacy`, `test_privacy_and_retention.py` |
 | **ISS-05** | Commercial proposal & quotation approval workflow (`proposal_drafts` + `/admin/proposals`) | **M3** (Phase E) | **Not Started** | `ADR-003`, `docs/19` |
-| **ISS-06** | Admin live prompt/tone management (`prompt_versions`, `app_settings` + `/admin/prompts`) | **M3** (Phase B) | **Implemented** *(Phases 1–3.1 complete; PG staging concurrency & E2E open)* | `014` & `015` migrations, `prompts_manager.py`, `/api/admin/prompts*`, `/admin/prompts` UI, 81 backend tests + `next lint`/`build` pass |
-| **ISS-07** | Admin user management UI (`/admin/users` + `/api/admin/users`) | **M3** (Phase E) | **Implemented** *(Phases 1–2 complete; PG staging & E2E open)* | `016`, `/api/admin/users*`, `must_change_password` enforcement, `/admin/users` UI, `test_admin_users.py` + `next lint`/`build` |
-| **ISS-08** | Frontend automated tests (component + Playwright E2E) | **M5** | **Not Started** | Only `next lint` & `next build` exist today |
+| **ISS-06** | Admin live prompt/tone management (`prompt_versions`, `app_settings` + `/admin/prompts`) | **M3** (Phase B) | **Implemented** *(Phases 1–3.1 complete; PG staging concurrency & E2E open)* | `014` & `015` migrations, `prompts_manager.py`, `/api/admin/prompts*`, `/admin/prompts` UI, 81 backend tests + `admin-prompts.test.tsx` + `next lint`/`build` pass |
+| **ISS-07** | Admin user management UI (`/admin/users` + `/api/admin/users`) | **M3** (Phase E) | **Implemented** *(Phases 1–2 complete; PG staging & E2E open)* | `016`, `/api/admin/users*`, `must_change_password` enforcement, `/admin/users` UI, `test_admin_users.py` + `admin-users.test.tsx` + `next lint`/`build` |
+| **ISS-08** | Frontend automated tests (component + Playwright E2E) | **M5** | **Partial** | Vitest + RTL `test:unit` exists (`admin-auth.test.tsx`, `admin-lib.test.ts`, `admin-prompts.test.tsx`, `admin-users.test.tsx`, `smoke.test.tsx`, and `use-visitor-chat.test.ts` with 8 passing); Playwright E2E and visitor-chat component rendering tests remain outstanding |
 | **ISS-09** | Automated AI evaluation suite (`EVAL-001`–`EVAL-015`) | **M5** | **Not Started** | `docs/13-testing-evaluation.md` |
 | **ISS-10** | Bangla & Banglish live response quality evaluation with fluent speakers | **M5** | **Not Started** | `FR-022`, `milestone.md` |
 | **ISS-11** | Production deployment topology, TLS, monitoring, backups, and embeddable widget | **M6** | **Blocked** | `docs/09`, `docs/12` (blocked on M4 & M5) |
