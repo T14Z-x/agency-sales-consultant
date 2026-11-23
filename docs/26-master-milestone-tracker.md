@@ -1,7 +1,7 @@
 # 26 — Master Milestone Tracker
 
 **Date:** 2026-11-23<br>
-**Branch:** `feature/website-assistant-integration` (HEAD `5016f07`)<br>
+**Branch:** `feature/website-assistant-integration` (HEAD `cd91802`)<br>
 **Stable Checkpoint Tag:** `v0.4.0` (commit `c9be46f` on `main`)<br>
 **Canonical Source of Truth:** Audited directly against `backend/` (`migrations/001`–`013`, `app/`, `tests/`), `frontend/app/`, `.github/workflows/ci.yml`, `.env.example`, and [`docs/22-project-audit-report.md`](22-project-audit-report.md).<br>
 **Preserved ADRs:** `ADR-001` (agency first), `ADR-002` (website chat first), `ADR-003` (human approval for commercial commitments), `ADR-005` (hosted-first hybrid), `ADR-007` (Gemini adapter), `ADR-008` (local image storage + visual summary).
@@ -25,7 +25,7 @@
 | **M2** | Multi-Division Sales Intelligence | **Partial** | Core extraction, scoring, matching, and URL audit implemented & unit-tested; seeded services remain `draft` pending owner approval, and `EVAL-011` contradiction detection is missing. |
 | **M3** | Knowledge, Handoffs & Admin Operations | **Partial** | Phases A & C verified; Phase D & handoffs implemented; `/api/admin/leads*` + `/api/admin/overview` lack route tests; `ISS-05`, `ISS-06` (inspection/plan only), and `ISS-07` are **Not Started**. |
 | **M4** | Security, Privacy & Pre-Launch Hardening | **Partial** | M4.1–M4.3 implemented and locally verified (68 backend tests), including all 3 M4.3 security review remediations; production prerequisites remain (pricing, staging concurrency, provider terms, retention policy). |
-| **M5** | Evaluation & Multilingual Quality Gate | **Not Started** | No `EVAL-001`–`EVAL-015` suite, no fluent-speaker Bangla/Banglish eval, no latency/cost baselines; Vitest + React Testing Library unit tests exist for admin functionality and the visitor chat hook, while Playwright E2E and full visitor-chat UI component tests remain outstanding. |
+| **M5** | Evaluation & Multilingual Quality Gate | **Not Started** | No `EVAL-001`–`EVAL-015` suite, no fluent-speaker Bangla/Banglish eval, no latency/cost baselines; Vitest + React Testing Library unit tests exist for admin functionality, the visitor chat hook, and extracted visitor-chat UI components, while Playwright E2E and full-page visitor-chat tests remain outstanding. |
 | **M6** | Production Deployment & Embeddable Widget | **Blocked** | Blocked on M4 production prerequisites and M5. Only local dev `postgres` compose and CI build checks exist. |
 
 ---
@@ -97,7 +97,7 @@
 - **Audit Findings (Absent):**
   - Automated `EVAL-001`–`EVAL-015` scenario suite (`ISS-09`) does not exist.
   - Fluent-speaker human evaluation of Bangla, Banglish, and English responses (`ISS-10`) has not been performed.
-  - Vitest + React Testing Library unit test setup (`test:unit` in `frontend/package.json`) exists with unit coverage for admin (`admin-auth.test.tsx`, `admin-lib.test.ts`, `admin-prompts.test.tsx`, `admin-users.test.tsx`), `smoke.test.tsx`, and the visitor chat hook (`use-visitor-chat.test.ts`, 8 passing), while Playwright E2E and visitor-chat UI component rendering tests remain outstanding (`ISS-08`).
+  - Vitest + React Testing Library unit test setup (`test:unit` in `frontend/package.json`) exists with unit coverage for admin (`admin-auth.test.tsx`, `admin-lib.test.ts`, `admin-prompts.test.tsx`, `admin-users.test.tsx`), `smoke.test.tsx`, the visitor chat hook (`use-visitor-chat.test.ts`, 8 passing), and extracted visitor-chat UI components (`formatted-message.test.tsx`, `chat-icon.test.tsx`, `handoff-card.test.tsx`, `message-list.test.tsx`, `chat-composer.test.tsx`; 25 passing), while Playwright E2E and full `page.tsx` integration tests remain outstanding (`ISS-08`).
   - Measured p50/p95 latency, error rate, and token cost baselines do not exist.
 
 ### M6 — Production Deployment & Embeddable Widget
@@ -108,23 +108,24 @@
   - **Absent:** Production `Dockerfile`s, HTTPS/TLS termination, separate staging/production environments, PostgreSQL backup & verified restore drill, structured monitoring/alerting, and embeddable website chat widget loader restricted to registered site IDs/domains (`ISS-11`).
 
 #### Website Integration Preparation — In Progress
-- **Completed Steps (uncommitted on `feature/website-assistant-integration`, `tsc --noEmit` & `git diff --check` pass):**
+- **Completed Steps (Phases 1–3.1 committed at `cd91802`; Phases 4.0–4.5 uncommitted on `feature/website-assistant-integration`, 6 targeted test files / 33 tests, `tsc --noEmit` & `git diff --check` pass):**
   - Phase 1: Extract shared visitor chat types and copy (`frontend/lib/visitor-chat/types.ts`, `frontend/lib/visitor-chat/copy.ts`) — **completed**.
   - Phase 2: Extract visitor API functions into `frontend/lib/visitor-chat/api.ts` — **completed**.
   - Phase 3: Extract visitor chat state and logic into `frontend/lib/visitor-chat/useVisitorChat.ts` — **completed**.
   - Phase 3.1: Add focused hook tests (`frontend/tests/unit/use-visitor-chat.test.ts`) — **completed**; 8 tests passed.
+  - Phase 4.0: UI extraction inspection — **completed**.
+  - Phase 4.1–4.5: Extract reusable visitor chat UI components (`FormattedMessage.tsx`, `ChatIcon.tsx`, `HandoffCard.tsx`, `MessageList.tsx`, `ChatComposer.tsx` in `frontend/components/visitor-chat/`) + unit tests (`formatted-message.test.tsx`, `chat-icon.test.tsx`, `handoff-card.test.tsx`, `message-list.test.tsx`, `chat-composer.test.tsx`) — **completed** (page-level sidebar, theme, privacy modal, lightbox, and drag/drop remain in `frontend/app/page.tsx`).
 - **Planned Next Steps (Pending):**
-  - Extract reusable visitor chat UI components.
-  - Build the floating website chat widget.
+  - Phase 5: Build the floating website chat widget, launcher, and embed loader.
   - Define and document the website integration API and webhook contracts.
-  - Integrate with the separate agency website repository when access becomes available.
-  - Validate authentication, hosting, cross-origin behavior, and deployment.
+  - Phase 6: Integrate with the separate agency website repository when access becomes available.
+  - Complete deployment, production validation, and hosting-specific configuration and security validation (cross-origin `CORS`/`SameSite` cookies, TLS, M4/M5 gates).
 
 ---
 
 ## 3. Git & Verification Context
 
-- **Current Development Branch:** `feature/website-assistant-integration` (HEAD `5016f07`; see [`docs/27-website-integration-progress.md`](27-website-integration-progress.md))
+- **Current Development Branch:** `feature/website-assistant-integration` (HEAD `cd91802`; see [`docs/27-website-integration-progress.md`](27-website-integration-progress.md))
 - **Stable Checkpoint Tag:** `v0.4.0` (`c9be46f` on `main`)
 - **CI Workflow (`.github/workflows/ci.yml`):** Runs `python -m pytest -q` (backend) and `npm run build` (frontend) on `main` pushes/PRs. *(Note: `test_privacy_and_retention.py` was updated on `main`/`c9be46f` to record `AIUsageLog` deterministically when `LLM_API_KEY` is unset in CI.)*
 - **Latest Observed Local Verification (on `feature/m3-admin-operations`):**
@@ -145,7 +146,7 @@
 | **ISS-05** | Commercial proposal & quotation approval workflow (`proposal_drafts` + `/admin/proposals`) | **M3** (Phase E) | **Not Started** | `ADR-003`, `docs/19` |
 | **ISS-06** | Admin live prompt/tone management (`prompt_versions`, `app_settings` + `/admin/prompts`) | **M3** (Phase B) | **Implemented** *(Phases 1–3.1 complete; PG staging concurrency & E2E open)* | `014` & `015` migrations, `prompts_manager.py`, `/api/admin/prompts*`, `/admin/prompts` UI, 81 backend tests + `admin-prompts.test.tsx` + `next lint`/`build` pass |
 | **ISS-07** | Admin user management UI (`/admin/users` + `/api/admin/users`) | **M3** (Phase E) | **Implemented** *(Phases 1–2 complete; PG staging & E2E open)* | `016`, `/api/admin/users*`, `must_change_password` enforcement, `/admin/users` UI, `test_admin_users.py` + `admin-users.test.tsx` + `next lint`/`build` |
-| **ISS-08** | Frontend automated tests (component + Playwright E2E) | **M5** | **Partial** | Vitest + RTL `test:unit` exists (`admin-auth.test.tsx`, `admin-lib.test.ts`, `admin-prompts.test.tsx`, `admin-users.test.tsx`, `smoke.test.tsx`, and `use-visitor-chat.test.ts` with 8 passing); Playwright E2E and visitor-chat component rendering tests remain outstanding |
+| **ISS-08** | Frontend automated tests (component + Playwright E2E) | **M5** | **Partial** | Vitest + RTL `test:unit` exists (`admin-auth.test.tsx`, `admin-lib.test.ts`, `admin-prompts.test.tsx`, `admin-users.test.tsx`, `smoke.test.tsx`, `use-visitor-chat.test.ts` [8 passing], and extracted visitor-chat component tests `formatted-message`, `chat-icon`, `handoff-card`, `message-list`, `chat-composer` [25 passing]); Playwright E2E and full `page.tsx` integration tests remain outstanding |
 | **ISS-09** | Automated AI evaluation suite (`EVAL-001`–`EVAL-015`) | **M5** | **Not Started** | `docs/13-testing-evaluation.md` |
 | **ISS-10** | Bangla & Banglish live response quality evaluation with fluent speakers | **M5** | **Not Started** | `FR-022`, `milestone.md` |
 | **ISS-11** | Production deployment topology, TLS, monitoring, backups, and embeddable widget | **M6** | **Blocked** | `docs/09`, `docs/12` (blocked on M4 & M5) |
