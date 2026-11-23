@@ -2,8 +2,8 @@
 
 **Date:** 2026-11-23<br>
 **Branch:** `feature/website-assistant-integration`<br>
-**HEAD Commit:** `cd91802` *(Phases 1–3.1 checkpoint; Phases 4.0–4.5 uncommitted in working tree)*<br>
-**Status:** **In Progress** *(preparation inside AI Sales Consultant repository only; floating widget, embed loader, and external website integration have not started)*
+**HEAD Commit:** `9a208c9` *(Phases 4.1–5.2 committed; Phases 5.3–5.4 documentation uncommitted in working tree)*<br>
+**Status:** **In Progress** *(widget UI, preview route, backend audit, and integration spec complete in this repo; embed loader, webhooks, and external website integration remain pending)*
 
 ---
 
@@ -30,7 +30,7 @@ The current scope is strictly limited to refactoring and testing reusable visito
 
 ---
 
-## 3. Completed Phases (1 – 4.5)
+## 3. Completed Phases (1 – 5.4)
 
 | Phase | Scope | Status | Summary |
 |---|---|---|---|
@@ -44,6 +44,11 @@ The current scope is strictly limited to refactoring and testing reusable visito
 | **Phase 4.3** | `HandoffCard` extraction | **Completed** | Extracted controlled handoff form and success banner into `frontend/components/visitor-chat/HandoffCard.tsx` (`HandoffCardProps`) keeping validation/submission in `useVisitorChat`, and added `frontend/tests/unit/handoff-card.test.tsx`. |
 | **Phase 4.4** | `MessageList` extraction | **Completed** | Extracted the `.thread` message list, attachment thumbnail/scanning state, copy button, working status indicator, `HandoffCard`, and `aiConsentWithdrawn` banner into `frontend/components/visitor-chat/MessageList.tsx` (`MessageListProps`), and added `frontend/tests/unit/message-list.test.tsx`. |
 | **Phase 4.5** | `ChatComposer` extraction | **Completed** | Extracted `<footer className="composer-wrap">`, error/info banners, attachment preview chip (`formatFileSize`), file input, controlled textarea, send button, and bilingual privacy link into `frontend/components/visitor-chat/ChatComposer.tsx` (`ChatComposerProps`), and added `frontend/tests/unit/chat-composer.test.tsx`. |
+| **Phase 5.0** | Floating widget architecture inspection | **Completed** | Audited component reuse, CSS isolation, desktop/mobile responsiveness, and cross-origin cookie constraints. |
+| **Phase 5.1** | Floating chat widget | **Completed** | Created `FloatingChatWidget.tsx`, `FloatingChatWidget.module.css`, and `floating-chat-widget.test.tsx` reusing `useVisitorChat`, `MessageList`, `ChatComposer`, and `ChatIcon` with accessible launcher, Escape-to-close, mobile sheet, handoff, and privacy/export/delete controls. |
+| **Phase 5.2** | Local widget preview route | **Completed** | Created `frontend/app/widget-preview/page.tsx` mounting `FloatingChatWidget` over a neutral placeholder agency page (`HTTP 200` on `/widget-preview`). |
+| **Phase 5.3** | Backend integration audit (read-only) | **Completed** | Verified all visitor endpoints, `visitor_session` cookie/CORS/origin behavior, handoff/lead lifecycle, attachment flow, and confirmed absence of outbound webhooks. |
+| **Phase 5.4** | Website integration specification | **Completed** | Created `docs/28-website-integration-specification.md` documenting verified REST contracts, security/CORS, lifecycle, attachments, proposed webhooks, embed tradeoffs, deployment checklist, and open owner decisions. |
 
 The existing full-page visitor chat (`frontend/app/page.tsx`) now uses all five extracted components (`ChatIcon`, `MessageList`, and `ChatComposer` directly, with `FormattedMessage` and `HandoffCard` rendered through `MessageList`). Page-level responsibilities — including the sidebar, recent-chats `localStorage` list, theme toggle, welcome screen/starter cards, privacy notice modal, image lightbox, and drag-and-drop overlay — remain in `frontend/app/page.tsx`.
 
@@ -60,28 +65,36 @@ The existing full-page visitor chat (`frontend/app/page.tsx`) now uses all five 
   - `frontend/tests/unit/use-visitor-chat.test.ts`
   - `docs/26-master-milestone-tracker.md`
   - `docs/27-website-integration-progress.md`
-- **Uncommitted in working tree (Phases 4.1–4.5 + doc updates):**
+- **Uncommitted in working tree (Phases 4.1–5.4 + doc updates):**
   - Modified: `frontend/app/page.tsx`, `docs/26-master-milestone-tracker.md`, `docs/27-website-integration-progress.md`
-  - Created components:
+  - Created components & preview route:
     - `frontend/components/visitor-chat/FormattedMessage.tsx`
     - `frontend/components/visitor-chat/ChatIcon.tsx`
     - `frontend/components/visitor-chat/HandoffCard.tsx`
     - `frontend/components/visitor-chat/MessageList.tsx`
     - `frontend/components/visitor-chat/ChatComposer.tsx`
-  - Created component tests:
+    - `frontend/components/visitor-chat/FloatingChatWidget.tsx`
+    - `frontend/components/visitor-chat/FloatingChatWidget.module.css`
+    - `frontend/app/widget-preview/page.tsx`
+  - Created unit tests:
     - `frontend/tests/unit/formatted-message.test.tsx`
     - `frontend/tests/unit/chat-icon.test.tsx`
     - `frontend/tests/unit/handoff-card.test.tsx`
     - `frontend/tests/unit/message-list.test.tsx`
     - `frontend/tests/unit/chat-composer.test.tsx`
+    - `frontend/tests/unit/floating-chat-widget.test.tsx`
+  - Created documentation:
+    - `docs/28-website-integration-specification.md`
 
 ---
 
 ## 5. Verification Evidence So Far
 
-- **Latest Targeted Unit Tests (Phase 4.5 combined run):**
-  - Command: `npm --prefix frontend run test:unit -- tests/unit/chat-composer.test.tsx tests/unit/message-list.test.tsx tests/unit/handoff-card.test.tsx tests/unit/chat-icon.test.tsx tests/unit/formatted-message.test.tsx tests/unit/use-visitor-chat.test.ts --poolOptions.forks.singleFork --testTimeout=10000`
-  - Result: **6 test files passed, 33 tests passed, 0 failed** (duration: `1.74s`: `chat-composer.test.tsx` 5, `message-list.test.tsx` 6, `handoff-card.test.tsx` 6, `chat-icon.test.tsx` 2, `formatted-message.test.tsx` 6, `use-visitor-chat.test.ts` 8).
+- **Latest Targeted Unit Tests (Phase 5.1 combined run):**
+  - Command: `npm --prefix frontend run test:unit -- tests/unit/floating-chat-widget.test.tsx tests/unit/chat-composer.test.tsx tests/unit/message-list.test.tsx tests/unit/handoff-card.test.tsx tests/unit/chat-icon.test.tsx tests/unit/formatted-message.test.tsx tests/unit/use-visitor-chat.test.ts --poolOptions.forks.singleFork --testTimeout=10000`
+  - Result: **7 test files passed, 37 tests passed, 0 failed** (duration: `2.10s`: `floating-chat-widget.test.tsx` 4, `chat-composer.test.tsx` 5, `message-list.test.tsx` 6, `handoff-card.test.tsx` 6, `chat-icon.test.tsx` 2, `formatted-message.test.tsx` 6, `use-visitor-chat.test.ts` 8).
+- **Local Preview Route Check (Phase 5.2):**
+  - `curl -s -o /dev/null -w "PREVIEW_HTTP_%{http_code}\n" http://localhost:3000/widget-preview` → **`PREVIEW_HTTP_200`**.
 - **TypeScript Typecheck:**
   - Command: `cd frontend && ./node_modules/.bin/tsc --noEmit`
   - Result: **Passed** (exit code `0`).
@@ -101,14 +114,13 @@ The existing full-page visitor chat (`frontend/app/page.tsx`) now uses all five 
 
 ## 7. Planned Next Phases (Still Pending)
 
-> **Note:** Completing Phase 4 UI component extraction does **not** mean the floating website widget is complete. The following items remain pending:
+> **Note:** Completing Phase 4 UI extraction and Phase 5.1–5.4 widget/spec preparation does **not** mean external website integration or production deployment is complete. The following items remain pending:
 
-1. **Phase 5 — Floating chat widget:** Build the floating website chat widget on top of `useVisitorChat` and the extracted `frontend/components/visitor-chat/` components.
-2. **Widget launcher and embed loader:** Build or configure the launcher, embeddable loader, and scoped styling for external host pages.
-3. **API and webhook contracts:** Define and document the website integration REST API and outbound webhook contracts.
-4. **Phase 6 — Integration with the separate agency website:** Integrate with the external agency website repository when access becomes available.
-5. **Deployment and production validation:** Complete deployment topology, TLS, backups, and production validation (including M4/M5 prerequisites).
-6. **Hosting-specific configuration and security validation:** Validate authentication, `CORS` / `SameSite` cookie behavior across origins, and hosting-specific security controls.
+1. **Widget launcher & external embed loader:** Build or configure the external embeddable loader / `/embed` iframe route and host-isolated styling (pending owner embed choice).
+2. **Outbound webhooks (if approved):** Implement durable `webhook_deliveries` and signed dispatch for `handoff.requested` / `lead.qualified`.
+3. **Phase 6 — Integration with the separate agency website:** Integrate with the external agency website repository when access becomes available.
+4. **Deployment and production validation:** Complete deployment topology, TLS, backups, and production validation (including M4/M5 prerequisites).
+5. **Hosting-specific configuration and security validation:** Validate authentication, `CORS` / `SameSite` cookie behavior across origins, and hosting-specific security controls.
 
 ---
 

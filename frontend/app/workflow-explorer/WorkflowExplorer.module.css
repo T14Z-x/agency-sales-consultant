@@ -1,0 +1,558 @@
+.shell {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: #0d1017;
+  color: #e6ebf5;
+  font-family:
+    Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
+    "Segoe UI", sans-serif;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 18px;
+  background: #141824;
+  border-bottom: 1px solid #252b3d;
+  flex-wrap: wrap;
+}
+
+.toolbarLeft {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.brandBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: rgba(255, 109, 90, 0.14);
+  color: #ff8473;
+  font-size: 0.76rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.pageTitle {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+
+.toolbarControls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.toolBtn {
+  padding: 6px 11px;
+  border-radius: 8px;
+  border: 1px solid #2e364c;
+  background: #1a2030;
+  color: #dce3f2;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.toolBtn:hover:not(:disabled) {
+  border-color: #6b8afd;
+  background: #22293d;
+}
+
+.toolBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.zoomLabel {
+  font-size: 0.78rem;
+  color: #9aa5be;
+  min-width: 44px;
+  text-align: center;
+}
+
+.workspace {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr) 340px;
+  min-height: 0;
+}
+
+.sidebar {
+  background: #121621;
+  border-right: 1px solid #252b3d;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  overflow-y: auto;
+}
+
+.sidebarHeading {
+  margin: 0 0 8px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #7f8ba6;
+}
+
+.workflowList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.workflowBtn {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid #252b3d;
+  background: #171c2b;
+  color: #dce3f2;
+  text-align: left;
+  cursor: pointer;
+}
+
+.workflowBtn:hover {
+  border-color: #4f64a8;
+}
+
+.workflowBtnActive {
+  border-color: #ff6d5a;
+  background: rgba(255, 109, 90, 0.1);
+}
+
+.workflowBtnTitle {
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.workflowBtnMeta {
+  font-size: 0.72rem;
+  color: #8b96b0;
+}
+
+.legendList {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 0.76rem;
+  color: #a6b1c9;
+}
+
+.legendItem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.statusDot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.dotImplemented {
+  background: #34d399;
+}
+
+.dotPartial {
+  background: #fbbf24;
+}
+
+.dotProposed {
+  background: #9ca3af;
+}
+
+.dotError {
+  background: #f87171;
+}
+
+/* Canvas Area */
+.canvasPane {
+  position: relative;
+  overflow: auto;
+  background-color: #0b0e14;
+  background-image: radial-gradient(#23293b 1.25px, transparent 1.25px);
+  background-size: 20px 20px;
+  padding: 20px;
+}
+
+.canvasBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(20, 24, 36, 0.92);
+  border: 1px solid #262d42;
+  font-size: 0.82rem;
+  color: #b4bfd6;
+  flex-wrap: wrap;
+}
+
+.canvasScroller {
+  overflow: auto;
+}
+
+.canvasStage {
+  position: relative;
+  transform-origin: top left;
+}
+
+.svgLayer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.edgePath {
+  fill: none;
+  stroke: #4c5775;
+  stroke-width: 2;
+}
+
+.edgePathSuccess {
+  stroke: #34d399;
+}
+
+.edgePathError {
+  stroke: #f87171;
+  stroke-dasharray: 5 4;
+}
+
+.edgePathBranch {
+  stroke: #fbbf24;
+}
+
+.edgePathActive {
+  stroke: #ff8473;
+  stroke-width: 3;
+  stroke-dasharray: 8 6;
+  animation: flowDash 0.9s linear infinite;
+}
+
+.edgePathVisited {
+  stroke: #34d399;
+  stroke-width: 2.5;
+}
+
+@keyframes flowDash {
+  from {
+    stroke-dashoffset: 28;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.edgeLabel {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #171c2b;
+  border: 1px solid #303952;
+  color: #cfd8ec;
+  font-size: 0.66rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.edgeLabel:hover {
+  border-color: #ff8473;
+  color: #ffffff;
+}
+
+.flowStory {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #131826;
+  border: 1px solid #2b344d;
+  font-size: 0.8rem;
+}
+
+.flowStoryItem {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.flowStoryItem strong {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #8b96b0;
+}
+
+.flowStoryItem span {
+  color: #e6ebf5;
+  line-height: 1.4;
+}
+
+.nodeCard {
+  position: absolute;
+  width: 220px;
+  min-height: 88px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1.5px solid #2e364d;
+  background: #161b29;
+  color: #eef2fa;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+}
+
+.nodeCard:hover {
+  border-color: #6b8afd;
+}
+
+.nodeCardSelected {
+  border-color: #6b8afd;
+  box-shadow: 0 0 0 3px rgba(107, 138, 253, 0.25);
+}
+
+.nodeCardActive {
+  border-color: #ff6d5a;
+  box-shadow: 0 0 0 3px rgba(255, 109, 90, 0.32);
+}
+
+.catTrigger {
+  border-left: 4px solid #38bdf8;
+}
+
+.catFrontend {
+  border-left: 4px solid #818cf8;
+}
+
+.catApi {
+  border-left: 4px solid #34d399;
+}
+
+.catCondition {
+  border-left: 4px solid #fbbf24;
+}
+
+.catAi {
+  border-left: 4px solid #c084fc;
+}
+
+.catDatabase {
+  border-left: 4px solid #60a5fa;
+}
+
+.catContext {
+  border-left: 4px solid #2dd4bf;
+}
+
+.catOutput {
+  border-left: 4px solid #a3e635;
+}
+
+.catError {
+  border-left: 4px solid #f87171;
+}
+
+.handleLeft,
+.handleRight {
+  position: absolute;
+  top: 50%;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #6f7c9e;
+  border: 2px solid #161b29;
+  transform: translateY(-50%);
+}
+
+.handleLeft {
+  left: -5px;
+}
+
+.handleRight {
+  right: -5px;
+}
+
+.nodeTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.nodeCatTag {
+  font-size: 0.66rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #93a0bd;
+}
+
+.nodeTitle {
+  font-size: 0.84rem;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.nodeSub {
+  font-size: 0.72rem;
+  color: #95a1bd;
+}
+
+.statusPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.66rem;
+  font-weight: 700;
+}
+
+.pillImplemented {
+  background: rgba(52, 211, 153, 0.14);
+  color: #34d399;
+}
+
+.pillPartial {
+  background: rgba(251, 191, 36, 0.14);
+  color: #fbbf24;
+}
+
+.pillProposed {
+  background: rgba(156, 163, 175, 0.16);
+  color: #cbd5e1;
+}
+
+.pillError {
+  background: rgba(248, 113, 113, 0.16);
+  color: #f87171;
+}
+
+/* Right Inspector */
+.inspector {
+  background: #121621;
+  border-left: 1px solid #252b3d;
+  padding: 16px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.inspectorTitle {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.inspectorGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 10px;
+  border-top: 1px solid #23293b;
+  font-size: 0.82rem;
+}
+
+.inspectorGroup h4 {
+  margin: 0;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #7f8ba6;
+}
+
+.inspectorGroup p {
+  margin: 0;
+  color: #d2daf0;
+  line-height: 1.45;
+}
+
+.inspectorCode {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.76rem;
+  color: #9ec5ff;
+  word-break: break-word;
+}
+
+/* Bottom Walkthrough Bar */
+.walkthroughBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 18px;
+  background: #141824;
+  border-top: 1px solid #252b3d;
+  flex-wrap: wrap;
+}
+
+.walkthroughControls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.walkthroughInfo {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 0.8rem;
+}
+
+.simBadge {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(251, 191, 36, 0.14);
+  color: #fbbf24;
+  font-size: 0.68rem;
+  font-weight: 700;
+  margin-right: 8px;
+}
+
+@media (max-width: 1100px) {
+  .workspace {
+    grid-template-columns: 1fr;
+  }
+
+  .sidebar {
+    border-right: 0;
+    border-bottom: 1px solid #252b3d;
+  }
+
+  .inspector {
+    border-left: 0;
+    border-top: 1px solid #252b3d;
+  }
+}

@@ -1,7 +1,7 @@
 # 26 — Master Milestone Tracker
 
 **Date:** 2026-11-23<br>
-**Branch:** `feature/website-assistant-integration` (HEAD `cd91802`)<br>
+**Branch:** `feature/website-assistant-integration` (HEAD `9a208c9`)<br>
 **Stable Checkpoint Tag:** `v0.4.0` (commit `c9be46f` on `main`)<br>
 **Canonical Source of Truth:** Audited directly against `backend/` (`migrations/001`–`013`, `app/`, `tests/`), `frontend/app/`, `.github/workflows/ci.yml`, `.env.example`, and [`docs/22-project-audit-report.md`](22-project-audit-report.md).<br>
 **Preserved ADRs:** `ADR-001` (agency first), `ADR-002` (website chat first), `ADR-003` (human approval for commercial commitments), `ADR-005` (hosted-first hybrid), `ADR-007` (Gemini adapter), `ADR-008` (local image storage + visual summary).
@@ -108,16 +108,15 @@
   - **Absent:** Production `Dockerfile`s, HTTPS/TLS termination, separate staging/production environments, PostgreSQL backup & verified restore drill, structured monitoring/alerting, and embeddable website chat widget loader restricted to registered site IDs/domains (`ISS-11`).
 
 #### Website Integration Preparation — In Progress
-- **Completed Steps (Phases 1–3.1 committed at `cd91802`; Phases 4.0–4.5 uncommitted on `feature/website-assistant-integration`, 6 targeted test files / 33 tests, `tsc --noEmit` & `git diff --check` pass):**
+- **Completed Steps (Phases 1–5.2 committed through `9a208c9`; Phase 5.3–5.4 docs uncommitted on `feature/website-assistant-integration`, 7 targeted test files / 37 tests, `tsc --noEmit` & `git diff --check` pass):**
   - Phase 1: Extract shared visitor chat types and copy (`frontend/lib/visitor-chat/types.ts`, `frontend/lib/visitor-chat/copy.ts`) — **completed**.
   - Phase 2: Extract visitor API functions into `frontend/lib/visitor-chat/api.ts` — **completed**.
   - Phase 3: Extract visitor chat state and logic into `frontend/lib/visitor-chat/useVisitorChat.ts` — **completed**.
   - Phase 3.1: Add focused hook tests (`frontend/tests/unit/use-visitor-chat.test.ts`) — **completed**; 8 tests passed.
-  - Phase 4.0: UI extraction inspection — **completed**.
-  - Phase 4.1–4.5: Extract reusable visitor chat UI components (`FormattedMessage.tsx`, `ChatIcon.tsx`, `HandoffCard.tsx`, `MessageList.tsx`, `ChatComposer.tsx` in `frontend/components/visitor-chat/`) + unit tests (`formatted-message.test.tsx`, `chat-icon.test.tsx`, `handoff-card.test.tsx`, `message-list.test.tsx`, `chat-composer.test.tsx`) — **completed** (page-level sidebar, theme, privacy modal, lightbox, and drag/drop remain in `frontend/app/page.tsx`).
+  - Phase 4.0–4.5: Extract reusable visitor chat UI components (`FormattedMessage.tsx`, `ChatIcon.tsx`, `HandoffCard.tsx`, `MessageList.tsx`, `ChatComposer.tsx` in `frontend/components/visitor-chat/`) + unit tests — **completed** (page-level sidebar, theme, privacy modal, lightbox, and drag/drop remain in `frontend/app/page.tsx`).
+  - Phase 5.0–5.4: Implement `FloatingChatWidget.tsx` + `FloatingChatWidget.module.css` + `floating-chat-widget.test.tsx`, add local `/widget-preview` route (`HTTP 200`), complete backend integration audit, and write [`docs/28-website-integration-specification.md`](28-website-integration-specification.md) — **completed**.
 - **Planned Next Steps (Pending):**
-  - Phase 5: Build the floating website chat widget, launcher, and embed loader.
-  - Define and document the website integration API and webhook contracts.
+  - External embed loader / `/embed` route and outbound webhook implementation (pending owner decisions).
   - Phase 6: Integrate with the separate agency website repository when access becomes available.
   - Complete deployment, production validation, and hosting-specific configuration and security validation (cross-origin `CORS`/`SameSite` cookies, TLS, M4/M5 gates).
 
@@ -125,7 +124,7 @@
 
 ## 3. Git & Verification Context
 
-- **Current Development Branch:** `feature/website-assistant-integration` (HEAD `cd91802`; see [`docs/27-website-integration-progress.md`](27-website-integration-progress.md))
+- **Current Development Branch:** `feature/website-assistant-integration` (HEAD `9a208c9`; see [`docs/27-website-integration-progress.md`](27-website-integration-progress.md))
 - **Stable Checkpoint Tag:** `v0.4.0` (`c9be46f` on `main`)
 - **CI Workflow (`.github/workflows/ci.yml`):** Runs `python -m pytest -q` (backend) and `npm run build` (frontend) on `main` pushes/PRs. *(Note: `test_privacy_and_retention.py` was updated on `main`/`c9be46f` to record `AIUsageLog` deterministically when `LLM_API_KEY` is unset in CI.)*
 - **Latest Observed Local Verification (on `feature/m3-admin-operations`):**
