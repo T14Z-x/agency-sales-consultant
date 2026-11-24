@@ -60,17 +60,24 @@ export default function AdminUsagePage() {
   }, []);
 
   async function togglePause() {
-    if (!summary) return;
+    if (!summary || !isAdmin || saving) return;
+    const nextPaused = !summary.settings.paused;
+    const confirmMessage = nextPaused
+      ? 'Enable Emergency AI Pause? All new visitor AI provider calls will be blocked immediately.'
+      : 'Resume AI responses? New visitor requests will resume calling the AI provider.';
+    if (!window.confirm(confirmMessage)) {
+      return;
+    }
     setSaving(true);
     setError(null);
     setNotice(null);
     try {
       await adminFetch('/api/admin/ai-usage/settings', {
         method: 'PATCH',
-        body: JSON.stringify({ paused: !summary.settings.paused }),
+        body: JSON.stringify({ paused: nextPaused }),
       });
       setNotice(
-        !summary.settings.paused
+        nextPaused
           ? 'Emergency AI pause enabled. New provider calls are blocked.'
           : 'Emergency AI pause disabled.',
       );
@@ -84,16 +91,60 @@ export default function AdminUsagePage() {
 
   async function saveSettings(e: FormEvent) {
     e.preventDefault();
-    setSaving(true);
+    if (!isAdmin || saving) return;
     setError(null);
     setNotice(null);
-    try {
-      const payload: Record<string, number> = {};
-      if (dailyCap.trim() !== '') payload.daily_cap_usd = Number(dailyCap);
-      if (monthlyCap.trim() !== '') payload.monthly_cap_usd = Number(monthlyCap);
-      if (inputCost.trim() !== '') payload.input_cost_per_1m_tokens = Number(inputCost);
-      if (outputCost.trim() !== '') payload.output_cost_per_1m_tokens = Number(outputCost);
 
+    const payload: Record<string, number> = {};
+    if (dailyCap.trim() !== '') {
+      const value = Number(dailyCap);
+      if (!Number.isFinite(value) || value < 0) {
+        setError('Daily spend cap must be a finite non-negative number.');
+        return;
+      }
+      payload.daily_cap_usd = value;
+    }
+    if (monthlyCap.trim() !== '') {
+      const value = Number(monthlyCap);
+      if (!Number.isFinite(value) || value < 0) {
+        setError('Monthly spend cap must be a finite non-negative number.');
+        return;
+      }
+      payload.monthly_cap_usd = value;
+    }
+    if (inputCost.trim() !== '') {
+      const value = Number(inputCost);
+      if (!Number.isFinite(value) || value <= 0) {
+        setError('Input token cost must be a finite number greater than zero.');
+        return;
+      }
+      payload.input_cost_per_1m_tokens = value;
+    }
+    if (outputCost.trim() !== '') {
+      const value = Number(outputCost);
+      if (!Number.isFinite(value) || value <= 0) {
+        setError('Output token cost must be a finite number greater than zero.');
+        return;
+      }
+      payload.output_cost_per_1m_tokens = value;
+    }
+
+    if (Object.keys(payload).length === 0) {
+      setError('Enter at least one spending cap or token pricing value before saving.');
+      return;
+    }
+
+    if (
+      (payload.daily_cap_usd === 0 || payload.monthly_cap_usd === 0) &&
+      !window.confirm(
+        'You are saving a $0.00 spending cap, which will block new AI calls. Continue?',
+      )
+    ) {
+      return;
+    }
+
+    setSaving(true);
+    try {
       await adminFetch('/api/admin/ai-usage/settings', {
         method: 'PATCH',
         body: JSON.stringify(payload),
@@ -165,12 +216,26 @@ export default function AdminUsagePage() {
         </div>
       )}
 
-      {loading || !summary ? (
+      {loading ? (
         <div className="admin-card">
           <p className="admin-empty">Loading AI usage summary…</p>
         </div>
+      ) : !summary ? (
+        <div className="admin-card">
+          <p className="admin-empty">AI usage summary is unavailable.</p>
+        </div>
       ) : (
         <>
+          {isAdmin && summary.settings.spending_protection_enabled === false && (
+            <div className="admin-banner warning" role="status">
+              <div>
+                <strong>Spending protection is disabled:</strong>{' '}
+                AI spending caps are not enforced while{' '}
+                <code>AI_SPENDING_PROTECTION_ENABLED</code> is disabled in backend
+                configuration.
+              </div>
+            </div>
+          )}
           {!summary.settings.pricing_configured && (
             <div className="admin-banner error" role="alert">
               <div>
@@ -331,7 +396,11 @@ export default function AdminUsagePage() {
               </span>
             </div>
 
-            <form className="admin-form-grid" onSubmit={(e) => void saveSettings(e)}>
+            <form
+              className="admin-form-grid"
+              noValidate
+              onSubmit={(e) => void saveSettings(e)}
+            >
               <div className="admin-field">
                 <label htmlFor="daily-cap-input">Daily Spend Cap (USD)</label>
                 <input
