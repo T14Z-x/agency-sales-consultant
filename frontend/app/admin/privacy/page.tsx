@@ -46,15 +46,39 @@ export default function AdminPrivacyPage() {
     id: string,
     status: 'completed' | 'rejected',
   ) {
+    if (
+      status === 'completed' &&
+      !window.confirm(
+        'Approve deletion request? This will permanently delete the visitor conversation, messages, attachments, and associated lead.',
+      )
+    ) {
+      return;
+    }
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      await adminFetch(`/api/admin/privacy-requests/${id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ status }),
-      });
-      setNotice(`Privacy request marked ${status}.`);
+      const updated = await adminFetch<PrivacyRequestItem>(
+        `/api/admin/privacy-requests/${id}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ status }),
+        },
+      );
+      if (
+        status === 'completed' &&
+        (updated.cleanup_status === 'pending_retry' ||
+          (updated.pending_file_deletions ?? 0) > 0)
+      ) {
+        const pendingCount = updated.pending_file_deletions ?? 0;
+        setNotice(
+          pendingCount > 0
+            ? `Privacy request marked completed, but ${pendingCount} file deletion(s) remain pending retry.`
+            : 'Privacy request marked completed, but some file deletions remain pending retry.',
+        );
+      } else {
+        setNotice(`Privacy request marked ${status}.`);
+      }
       await loadAll();
     } catch (err) {
       setError(err instanceof AdminApiError ? err.message : 'Action failed.');
@@ -64,6 +88,14 @@ export default function AdminPrivacyPage() {
   }
 
   async function runRetention(dryRun: boolean) {
+    if (
+      !dryRun &&
+      !window.confirm(
+        'Execute retention cleanup? This will permanently delete eligible orphan uploads, expired sessions, and inactive conversations.',
+      )
+    ) {
+      return;
+    }
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -118,8 +150,16 @@ export default function AdminPrivacyPage() {
         )}
       </div>
 
-      {error && <p className="admin-alert error">{error}</p>}
-      {notice && <p className="admin-alert info">{notice}</p>}
+      {error && (
+        <p className="admin-alert error" role="alert">
+          {error}
+        </p>
+      )}
+      {notice && (
+        <p className="admin-alert info" role="status">
+          {notice}
+        </p>
+      )}
 
       {retentionResult && (
         <div className="admin-card">
