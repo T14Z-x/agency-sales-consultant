@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import AdminUsersPage from '@/app/admin/users/page';
@@ -195,5 +195,271 @@ describe('AdminUsersPage', () => {
     await waitFor(() => {
       expect(replaceMock).toHaveBeenCalledWith('/admin/login');
     });
+  });
+
+  it('edits a user role and displays the session-revocation notice', async () => {
+    const user = userEvent.setup();
+    let usersList = [...USERS_FIXTURE];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/api/admin/auth/me')) {
+        return { ok: true, json: async () => ADMIN_ME };
+      }
+      if (url.endsWith('/api/admin/users') && (!init?.method || init.method === 'GET')) {
+        return { ok: true, json: async () => usersList };
+      }
+      if (url.endsWith('/api/admin/users/op-1') && init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body)) as {
+          full_name: string;
+          role: 'admin' | 'operator';
+        };
+        const updated = {
+          ...USERS_FIXTURE[1],
+          full_name: body.full_name,
+          role: body.role,
+          active_session_count: 0,
+        };
+        usersList = [USERS_FIXTURE[0], updated];
+        return { ok: true, json: async () => updated };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AdminUsersPage />);
+    const opRow = (await screen.findByText('sales@agency.local')).closest('tr');
+    expect(opRow).not.toBeNull();
+
+    await user.click(within(opRow!).getByRole('button', { name: 'Edit' }));
+    expect(
+      screen.getByRole('heading', { name: 'Edit Account: sales@agency.local' }),
+    ).toBeInTheDocument();
+
+    const fullNameInput = screen.getByLabelText('Full Name');
+    await user.clear(fullNameInput);
+    await user.type(fullNameInput, 'Lead Sales Admin');
+    await user.selectOptions(screen.getByLabelText('Role'), 'admin');
+    await user.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'Updated sales@agency.local (admin). Any active sessions were revoked if the role changed.',
+    );
+    expect(await screen.findByText('Lead Sales Admin')).toBeInTheDocument();
+
+    const patchCall = fetchMock.mock.calls.find(
+      ([url, init]) =>
+        String(url).endsWith('/api/admin/users/op-1') && init?.method === 'PATCH',
+    );
+    expect(patchCall).toBeDefined();
+    expect(JSON.parse(String(patchCall![1]?.body))).toEqual({
+      full_name: 'Lead Sales Admin',
+      role: 'admin',
+    });
+  });
+
+  it('validates and resets a user temporary password', async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/api/admin/auth/me')) {
+        return { ok: true, json: async () => ADMIN_ME };
+      }
+      if (url.endsWith('/api/admin/users') && (!init?.method || init.method === 'GET')) {
+        return { ok: true, json: async () => USERS_FIXTURE };
+      }
+      if (
+        url.endsWith('/api/admin/users/op-1/reset-password') &&
+        init?.method === 'POST'
+      ) {
+        return {
+          ok: true,
+          json: async () => ({
+            ...USERS_FIXTURE[1],
+            must_change_password: true,
+            active_session_count: 0,
+          }),
+        };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AdminUsersPage />);
+    const opRow = (await screen.findByText('sales@agency.local')).closest('tr');
+    expect(opRow).not.toBeNull();
+
+    await user.click(within(opRow!).getByRole('button', { name: 'Reset Password' }));
+    expect(
+      screen.getByRole('heading', { name: 'Reset Password: sales@agency.local' }),
+    ).toBeInTheDocument();
+
+    const newPwInput = screen.getByLabelText('New Temporary Password', {
+      exact: true,
+    });
+    const confirmPwInput = screen.getByLabelText('Confirm Temporary Password', {
+      exact: true,
+    });
+
+    // Short password (< 10 chars)
+    await user.type(newPwInput, 'short');
+    await user.type(confirmPwInput, 'short');
+    await user.click(screen.getByRole('button', { name: 'Set Temporary Password' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Temporary password must be at least 10 characters.',
+    );
+
+    // Confirmation mismatch
+    await user.clear(newPwInput);
+    await user.clear(confirmPwInput);
+    await user.type(newPwInput, 'ResetTempPass123!');
+    await user.type(confirmPwInput, 'MismatchPass123!');
+    await user.click(screen.getByRole('button', { name: 'Set Temporary Password' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Temporary password and confirmation do not match.',
+    );
+
+    expect(
+      fetchMock.mock.calls.some(([url]) => String(url).includes('/reset-password')),
+    ).toBe(false);
+
+    // Valid reset
+    await user.clear(confirmPwInput);
+    await user.type(confirmPwInput, 'ResetTempPass123!');
+    await user.click(screen.getByRole('button', { name: 'Set Temporary Password' }));
+
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'Temporary password set for sales@agency.local and active sessions revoked. Share the temporary password securely out-of-band.',
+    );
+
+    const resetCall = fetchMock.mock.calls.find(
+      ([url, init]) =>
+        String(url).endsWith('/api/admin/users/op-1/reset-password') &&
+        init?.method === 'POST',
+    );
+    expect(resetCall).toBeDefined();
+    expect(JSON.parse(String(resetCall![1]?.body))).toEqual({
+      temporary_password: 'ResetTempPass123!',
+    });
+  });
+
+  it('revokes active sessions and shows confirmation notice', async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/api/admin/auth/me')) {
+        return { ok: true, json: async () => ADMIN_ME };
+      }
+      if (url.endsWith('/api/admin/users') && (!init?.method || init.method === 'GET')) {
+        return { ok: true, json: async () => USERS_FIXTURE };
+      }
+      if (
+        url.endsWith('/api/admin/users/op-1/revoke-sessions') &&
+        init?.method === 'POST'
+      ) {
+        return {
+          ok: true,
+          json: async () => ({ user_id: 'op-1', revoked_sessions: 2 }),
+        };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AdminUsersPage />);
+    const opRow = (await screen.findByText('sales@agency.local')).closest('tr');
+    expect(opRow).not.toBeNull();
+
+    await user.click(within(opRow!).getByRole('button', { name: 'Revoke Sessions' }));
+
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'Revoked 2 active session(s) for sales@agency.local.',
+    );
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining('/api/admin/users/op-1/revoke-sessions'),
+      expect.objectContaining({ method: 'POST' }),
+    );
+  });
+
+  it('validates temporary password length and mismatch before creating a user', async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/admin/auth/me')) {
+        return { ok: true, json: async () => ADMIN_ME };
+      }
+      if (url.endsWith('/api/admin/users')) {
+        return { ok: true, json: async () => USERS_FIXTURE };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AdminUsersPage />);
+    expect(await screen.findByText('sales@agency.local')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '+ New User' }));
+    await user.type(screen.getByLabelText('Email'), 'invalid@agency.local');
+    await user.type(screen.getByLabelText('Full Name'), 'Invalid Candidate');
+
+    const tempPwInput = screen.getByLabelText('Temporary Password', { exact: true });
+    const confirmPwInput = screen.getByLabelText('Confirm Temporary Password', {
+      exact: true,
+    });
+
+    // Shorter than 10 characters
+    await user.type(tempPwInput, 'short');
+    await user.type(confirmPwInput, 'short');
+    await user.click(screen.getByRole('button', { name: 'Create Account' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Temporary password must be at least 10 characters.',
+    );
+
+    // Password mismatch
+    await user.clear(tempPwInput);
+    await user.clear(confirmPwInput);
+    await user.type(tempPwInput, 'ValidTempPass123!');
+    await user.type(confirmPwInput, 'DifferentPass123!');
+    await user.click(screen.getByRole('button', { name: 'Create Account' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Temporary password and confirmation do not match.',
+    );
+
+    expect(
+      fetchMock.mock.calls.some(
+        ([url, init]) =>
+          String(url).endsWith('/api/admin/users') && init?.method === 'POST',
+      ),
+    ).toBe(false);
+  });
+
+  it('does not call destructive APIs when window.confirm is cancelled', async () => {
+    const user = userEvent.setup();
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/admin/auth/me')) {
+        return { ok: true, json: async () => ADMIN_ME };
+      }
+      if (url.endsWith('/api/admin/users')) {
+        return { ok: true, json: async () => USERS_FIXTURE };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AdminUsersPage />);
+    const opRow = (await screen.findByText('sales@agency.local')).closest('tr');
+    expect(opRow).not.toBeNull();
+
+    await user.click(within(opRow!).getByRole('button', { name: 'Deactivate' }));
+    await user.click(within(opRow!).getByRole('button', { name: 'Revoke Sessions' }));
+
+    expect(confirmSpy).toHaveBeenCalledTimes(2);
+    expect(
+      fetchMock.mock.calls.some(
+        ([, init]) => init?.method === 'PATCH' || init?.method === 'POST',
+      ),
+    ).toBe(false);
   });
 });

@@ -70,7 +70,10 @@ export default function AdminPromptsPage() {
   }, []);
 
   const loadAll = useCallback(
-    async (preferredSelectId?: string, options?: { preserveError?: boolean }) => {
+    async (
+      preferredSelectId?: string,
+      options?: { preserveError?: boolean; forceSelect?: boolean },
+    ) => {
       setLoading(true);
       if (!options?.preserveError) {
         setError(null);
@@ -90,7 +93,7 @@ export default function AdminPromptsPage() {
           ov.versions[0]?.id ??
           null;
         const found = ov.versions.find((v) => v.id === targetId) ?? ov.versions[0] ?? null;
-        if (found && !creatingNew) {
+        if (found && (options?.forceSelect || !creatingNew)) {
           setSelectedId(found.id);
           populateForm(found);
         }
@@ -176,6 +179,24 @@ export default function AdminPromptsPage() {
   async function handleSaveDraft(e: FormEvent) {
     e.preventDefault();
     if (!isAdmin || busy) return;
+    if ((creatingNew || !selectedVersion) && !styleKey.trim()) {
+      setError('Style key is required and cannot be blank.');
+      setNotice(null);
+      return;
+    }
+    if (
+      !title.trim() ||
+      !toneInstruction.trim() ||
+      !languageAuto.trim() ||
+      !languageEn.trim() ||
+      !languageBn.trim()
+    ) {
+      setError(
+        'Title, consultant tone, and all language instructions must contain non-whitespace text.',
+      );
+      setNotice(null);
+      return;
+    }
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -223,7 +244,7 @@ export default function AdminPromptsPage() {
       setValidationResult(null);
       setPreviewResult(null);
       setTestResult(null);
-      await loadAll(saved.id);
+      await loadAll(saved.id, { forceSelect: true });
     } catch (err) {
       if (err instanceof AdminApiError && err.status === 409) {
         setError(`Lifecycle conflict: ${err.message}`);

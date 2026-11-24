@@ -173,4 +173,376 @@ describe('AdminPromptsPage', () => {
       );
     });
   });
+
+  it('creates a new prompt draft and edits an existing draft', async () => {
+    const user = userEvent.setup();
+    let versions = [...OVERVIEW_FALLBACK.versions];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/api/admin/prompts')) {
+        return {
+          ok: true,
+          json: async () => ({ ...OVERVIEW_FALLBACK, versions }),
+        };
+      }
+      if (url.endsWith('/api/admin/auth/me')) {
+        return {
+          ok: true,
+          json: async () => ({
+            id: 'admin-1',
+            email: 'admin@agency.local',
+            full_name: 'Primary Admin',
+            role: 'admin',
+            must_change_password: false,
+            last_login_at: null,
+          }),
+        };
+      }
+      if (url.endsWith('/api/admin/prompts/human/versions') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as Record<string, string | null>;
+        const created = {
+          ...OVERVIEW_FALLBACK.versions[0],
+          id: 'human-v2',
+          version: 2,
+          title: body.title ?? 'Human v2',
+          tone_instruction: body.tone_instruction ?? '',
+          change_note: body.change_note,
+        };
+        versions = [created, ...versions];
+        return { ok: true, json: async () => created };
+      }
+      if (url.endsWith('/api/admin/prompts/versions/human-v2') && init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body)) as Record<string, string | null>;
+        const updated = {
+          ...versions[0],
+          title: body.title ?? versions[0].title,
+          tone_instruction: body.tone_instruction ?? versions[0].tone_instruction,
+        };
+        versions = [updated, ...versions.slice(1)];
+        return { ok: true, json: async () => updated };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AdminPromptsPage />);
+    await user.click(await screen.findByRole('button', { name: '+ New Draft' }));
+
+    const titleInput = screen.getByLabelText(/Title \(/);
+    await user.clear(titleInput);
+    await user.type(titleInput, 'Consultative Human v2');
+    await user.type(screen.getByLabelText(/Change Note/), 'Refine discovery tone');
+    await user.click(screen.getByRole('button', { name: 'Create Draft' }));
+
+    expect(
+      await screen.findByText('Created new draft human v2.'),
+    ).toBeInTheDocument();
+
+    const postCall = fetchMock.mock.calls.find(
+      ([url, init]) =>
+        String(url).endsWith('/api/admin/prompts/human/versions') &&
+        init?.method === 'POST',
+    );
+    expect(postCall).toBeDefined();
+    expect(JSON.parse(String(postCall![1]?.body))).toMatchObject({
+      title: 'Consultative Human v2',
+      change_note: 'Refine discovery tone',
+    });
+
+    // Newly created draft is automatically selected and editable without clicking Inspect
+    const toneInput = screen.getByLabelText(/Consultant Tone & Behavioral Instruction/);
+    await waitFor(() => {
+      expect(toneInput).toBeEnabled();
+    });
+    expect(
+      screen.getByRole('heading', { name: 'Editing human v2' }),
+    ).toBeInTheDocument();
+    await user.clear(toneInput);
+    await user.type(toneInput, 'Updated warm consultant tone.');
+    await user.click(screen.getByRole('button', { name: 'Save Draft Changes' }));
+
+    expect(
+      await screen.findByText(
+        'Updated draft human v2. Re-run tests before approval.',
+      ),
+    ).toBeInTheDocument();
+
+    const patchCall = fetchMock.mock.calls.find(
+      ([url, init]) =>
+        String(url).endsWith('/api/admin/prompts/versions/human-v2') &&
+        init?.method === 'PATCH',
+    );
+    expect(patchCall).toBeDefined();
+    expect(JSON.parse(String(patchCall![1]?.body))).toMatchObject({
+      tone_instruction: 'Updated warm consultant tone.',
+    });
+  });
+
+  it('blocks saving when required prompt content is empty', async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/admin/prompts')) {
+        return { ok: true, json: async () => OVERVIEW_FALLBACK };
+      }
+      if (url.endsWith('/api/admin/auth/me')) {
+        return {
+          ok: true,
+          json: async () => ({
+            id: 'admin-1',
+            email: 'admin@agency.local',
+            full_name: 'Primary Admin',
+            role: 'admin',
+            must_change_password: false,
+            last_login_at: null,
+          }),
+        };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AdminPromptsPage />);
+    const titleInput = await screen.findByLabelText(/Title \(/);
+    await user.clear(titleInput);
+    await user.click(screen.getByRole('button', { name: 'Save Draft Changes' }));
+
+    expect(
+      fetchMock.mock.calls.some(
+        ([, init]) => init?.method === 'POST' || init?.method === 'PATCH',
+      ),
+    ).toBe(false);
+  });
+
+  it('rejects whitespace-only required prompt content with a validation error and no API call', async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/admin/prompts')) {
+        return { ok: true, json: async () => OVERVIEW_FALLBACK };
+      }
+      if (url.endsWith('/api/admin/auth/me')) {
+        return {
+          ok: true,
+          json: async () => ({
+            id: 'admin-1',
+            email: 'admin@agency.local',
+            full_name: 'Primary Admin',
+            role: 'admin',
+            must_change_password: false,
+            last_login_at: null,
+          }),
+        };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AdminPromptsPage />);
+    const toneInput = await screen.findByLabelText(
+      /Consultant Tone & Behavioral Instruction/,
+    );
+    await user.clear(toneInput);
+    await user.type(toneInput, '   ');
+    await user.click(screen.getByRole('button', { name: 'Save Draft Changes' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Title, consultant tone, and all language instructions must contain non-whitespace text.',
+    );
+    expect(
+      fetchMock.mock.calls.some(
+        ([, init]) => init?.method === 'POST' || init?.method === 'PATCH',
+      ),
+    ).toBe(false);
+  });
+
+  it('runs prompt validation and displays failed validation errors', async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/api/admin/prompts')) {
+        return { ok: true, json: async () => OVERVIEW_FALLBACK };
+      }
+      if (url.endsWith('/api/admin/auth/me')) {
+        return {
+          ok: true,
+          json: async () => ({
+            id: 'admin-1',
+            email: 'admin@agency.local',
+            full_name: 'Primary Admin',
+            role: 'admin',
+            must_change_password: false,
+            last_login_at: null,
+          }),
+        };
+      }
+      if (
+        url.endsWith('/api/admin/prompts/versions/seed-human-v1/validate') &&
+        init?.method === 'POST'
+      ) {
+        return {
+          ok: true,
+          json: async () => ({
+            version_id: 'seed-human-v1',
+            validation_passed: false,
+            errors: ['Tone instruction must not promise fixed pricing.'],
+          }),
+        };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AdminPromptsPage />);
+    await user.click(await screen.findByRole('button', { name: '1. Validate' }));
+
+    expect(await screen.findByText('Validation Failed:')).toBeInTheDocument();
+    expect(
+      screen.getByText(/Tone instruction must not promise fixed pricing\./),
+    ).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining('/api/admin/prompts/versions/seed-human-v1/validate'),
+      expect.objectContaining({ method: 'POST' }),
+    );
+  });
+
+  it('approves, publishes, and preserves 409 publish conflict state', async () => {
+    const user = userEvent.setup();
+    let currentVersion = {
+      ...OVERVIEW_FALLBACK.versions[0],
+      validation_passed: true,
+      test_passed: true,
+    };
+    let activeVersionId: string | null = null;
+    let publishMode: 'conflict' | 'ok' = 'conflict';
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/api/admin/prompts')) {
+        return {
+          ok: true,
+          json: async () => ({
+            ...OVERVIEW_FALLBACK,
+            active_version_id: activeVersionId,
+            fallback_active: activeVersionId === null,
+            versions: [currentVersion, OVERVIEW_FALLBACK.versions[1]],
+          }),
+        };
+      }
+      if (url.endsWith('/api/admin/auth/me')) {
+        return {
+          ok: true,
+          json: async () => ({
+            id: 'admin-1',
+            email: 'admin@agency.local',
+            full_name: 'Primary Admin',
+            role: 'admin',
+            must_change_password: false,
+            last_login_at: null,
+          }),
+        };
+      }
+      if (
+        url.endsWith('/api/admin/prompts/versions/seed-human-v1/approve') &&
+        init?.method === 'POST'
+      ) {
+        currentVersion = { ...currentVersion, status: 'approved' };
+        return { ok: true, json: async () => currentVersion };
+      }
+      if (
+        url.endsWith('/api/admin/prompts/versions/seed-human-v1/publish') &&
+        init?.method === 'POST'
+      ) {
+        if (publishMode === 'conflict') {
+          return {
+            ok: false,
+            status: 409,
+            json: async () => ({ detail: 'Another version was published concurrently.' }),
+          };
+        }
+        currentVersion = {
+          ...currentVersion,
+          status: 'published',
+          published_at: '2026-11-24T12:00:00Z',
+        };
+        activeVersionId = currentVersion.id;
+        return { ok: true, json: async () => currentVersion };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AdminPromptsPage />);
+
+    // Approve validated & tested draft
+    await user.click(await screen.findByRole('button', { name: '3. Approve' }));
+    expect(await screen.findByText(/Approved human v1\./)).toBeInTheDocument();
+
+    // 409 publish conflict preserves error banner and keeps approved state
+    await user.click(screen.getByRole('button', { name: '4. Publish Live' }));
+    await waitFor(() => {
+      expect(
+        screen.queryByText('Loading prompt configurations…'),
+      ).not.toBeInTheDocument();
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'Publishing conflict: Another version was published concurrently. State refreshed.',
+      );
+    });
+    expect(screen.getByRole('button', { name: '4. Publish Live' })).toBeEnabled();
+
+    // Successful publish
+    publishMode = 'ok';
+    await user.click(screen.getByRole('button', { name: '4. Publish Live' }));
+    expect(await screen.findByText(/Published human v1\./)).toBeInTheDocument();
+    expect(screen.getByText(/Database Prompt Active:/)).toBeInTheDocument();
+  });
+
+  it('cancels approve, live test, and rollback when window.confirm returns false', async () => {
+    const user = userEvent.setup();
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const readyDraft = {
+      ...OVERVIEW_FALLBACK.versions[0],
+      validation_passed: true,
+      test_passed: true,
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/admin/prompts')) {
+        return {
+          ok: true,
+          json: async () => ({
+            ...OVERVIEW_FALLBACK,
+            versions: [readyDraft, OVERVIEW_FALLBACK.versions[1]],
+          }),
+        };
+      }
+      if (url.endsWith('/api/admin/auth/me')) {
+        return {
+          ok: true,
+          json: async () => ({
+            id: 'admin-1',
+            email: 'admin@agency.local',
+            full_name: 'Primary Admin',
+            role: 'admin',
+            must_change_password: false,
+            last_login_at: null,
+          }),
+        };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AdminPromptsPage />);
+    await user.click(await screen.findByRole('button', { name: '3. Approve' }));
+    await user.click(screen.getByRole('button', { name: 'Optional: Live Gemini Test' }));
+    await user.click(screen.getByRole('button', { name: 'Rollback' }));
+
+    expect(confirmSpy).toHaveBeenCalledTimes(3);
+    expect(
+      fetchMock.mock.calls.some(([, init]) => init?.method === 'POST'),
+    ).toBe(false);
+  });
 });
