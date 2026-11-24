@@ -1,22 +1,50 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { useEffect, useRef, useState } from 'react';
 
-import { AuditLogList, adminFetch, formatTimestamp } from '../lib';
+import { AdminApiError, AuditLogList, adminFetch, formatTimestamp } from '../lib';
 
 export default function AdminAuditPage() {
+  const router = useRouter();
+  const redirectedRef = useRef(false);
+
   const [data, setData] = useState<AuditLogList | null>(null);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
     adminFetch<AuditLogList>('/api/admin/audit-logs')
-      .then(setData)
-      .catch((err) =>
+      .then((res) => {
+        if (!cancelled) {
+          setData(res);
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        if (err instanceof AdminApiError && err.status === 401) {
+          if (!redirectedRef.current) {
+            redirectedRef.current = true;
+            router.replace('/admin/login');
+          }
+          return;
+        }
         setError(
           err instanceof Error ? err.message : 'Could not load audit logs',
-        ),
-      );
-  }, []);
+        );
+      })
+      .finally(() => {
+        if (!cancelled && !redirectedRef.current) {
+          setLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [router]);
 
   return (
     <div className="admin-container">
@@ -34,8 +62,10 @@ export default function AdminAuditPage() {
       )}
 
       <div className="admin-table-wrap">
-        {!data ? (
+        {loading ? (
           <p className="admin-empty">Loading audit logs…</p>
+        ) : !data ? (
+          <p className="admin-empty">Audit logs are unavailable.</p>
         ) : data.items.length === 0 ? (
           <p className="admin-empty">No audit events recorded yet.</p>
         ) : (

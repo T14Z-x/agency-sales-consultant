@@ -1,9 +1,10 @@
 'use client';
 
 import Link from 'next/link';
-import { useCallback, useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { HandoffItem, adminFetch, formatTimestamp } from '../lib';
+import { AdminApiError, HandoffItem, adminFetch, formatTimestamp } from '../lib';
 
 const REASON_LABELS: Record<string, string> = {
   human_requested: 'Human Requested',
@@ -13,11 +14,31 @@ const REASON_LABELS: Record<string, string> = {
 };
 
 export default function AdminHandoffsPage() {
+  const router = useRouter();
+  const redirectedRef = useRef(false);
+
   const [handoffs, setHandoffs] = useState<HandoffItem[]>([]);
   const [filterStatus, setFilterStatus] = useState('');
   const [loading, setLoading] = useState(true);
+  const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [noteEdits, setNoteEdits] = useState<Record<string, string>>({});
+
+  const handleApiError = useCallback(
+    (err: unknown, fallbackMessage: string): boolean => {
+      if (err instanceof AdminApiError && err.status === 401) {
+        if (!redirectedRef.current) {
+          redirectedRef.current = true;
+          router.replace('/admin/login');
+        }
+        return true;
+      }
+      setError(err instanceof Error ? err.message : fallbackMessage);
+      return false;
+    },
+    [router],
+  );
 
   const loadHandoffs = useCallback(async () => {
     setLoading(true);
@@ -27,11 +48,13 @@ export default function AdminHandoffsPage() {
       const items = await adminFetch<HandoffItem[]>(`/api/admin/handoffs${qs}`);
       setHandoffs(items);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not load handoffs');
+      handleApiError(err, 'Could not load handoffs');
     } finally {
-      setLoading(false);
+      if (!redirectedRef.current) {
+        setLoading(false);
+      }
     }
-  }, [filterStatus]);
+  }, [filterStatus, handleApiError]);
 
   useEffect(() => {
     void loadHandoffs();
@@ -41,7 +64,10 @@ export default function AdminHandoffsPage() {
     handoffId: string,
     status: 'open' | 'in_progress' | 'resolved',
   ) {
+    if (updatingId !== null) return;
+    setUpdatingId(handoffId);
     setError(null);
+    setNotice(null);
     try {
       await adminFetch(`/api/admin/handoffs/${handoffId}`, {
         method: 'PATCH',
@@ -50,11 +76,18 @@ export default function AdminHandoffsPage() {
           resolution_note: noteEdits[handoffId] ?? undefined,
         }),
       });
+      setNotice(
+        status === 'resolved'
+          ? 'Handoff marked resolved.'
+          : 'Handoff marked in progress.',
+      );
       await loadHandoffs();
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Could not update handoff',
-      );
+      handleApiError(err, 'Could not update handoff');
+    } finally {
+      if (!redirectedRef.current) {
+        setUpdatingId(null);
+      }
     }
   }
 
@@ -88,6 +121,11 @@ export default function AdminHandoffsPage() {
         <p className="error" role="alert">
           {error}
         </p>
+      )}
+      {notice && (
+        <div className="admin-banner success" role="status">
+          <span>{notice}</span>
+        </div>
       )}
 
       <div className="admin-table-wrap">
@@ -155,7 +193,10 @@ export default function AdminHandoffsPage() {
                   </td>
                   <td>
                     <input
+                      aria-label={`Resolution note for ${item.contact_name ?? item.conversation_id}`}
                       className="admin-input"
+                      disabled={updatingId === item.id}
+                      maxLength={2000}
                       onChange={(e) =>
                         setNoteEdits((prev) => ({
                           ...prev,
@@ -170,6 +211,7 @@ export default function AdminHandoffsPage() {
                       {item.status !== 'in_progress' && (
                         <button
                           className="admin-btn"
+                          disabled={updatingId === item.id}
                           onClick={() =>
                             void updateStatus(item.id, 'in_progress')
                           }
@@ -181,6 +223,7 @@ export default function AdminHandoffsPage() {
                       {item.status !== 'resolved' && (
                         <button
                           className="admin-btn primary"
+                          disabled={updatingId === item.id}
                           onClick={() => void updateStatus(item.id, 'resolved')}
                           type="button"
                         >
