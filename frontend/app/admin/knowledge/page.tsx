@@ -1,8 +1,10 @@
 'use client';
 
-import { FormEvent, useCallback, useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 
 import {
+  AdminApiError,
   AdminUser,
   KnowledgeCategory,
   KnowledgeDocItem,
@@ -19,12 +21,16 @@ const CATEGORY_LABELS: Record<KnowledgeCategory, string> = {
 };
 
 export default function AdminKnowledgePage() {
-  const [docs, setDocs] = useState<KnowledgeDocItem[]>([]);
+  const router = useRouter();
+  const redirectedRef = useRef(false);
+
+  const [docs, setDocs] = useState<KnowledgeDocItem[] | null>(null);
   const [me, setMe] = useState<AdminUser | null>(null);
   const [filterCategory, setFilterCategory] = useState('');
   const [filterStatus, setFilterStatus] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -35,6 +41,22 @@ export default function AdminKnowledgePage() {
   );
   const [content, setContent] = useState('');
   const [saving, setSaving] = useState(false);
+  const [actingId, setActingId] = useState<string | null>(null);
+
+  const handleApiError = useCallback(
+    (err: unknown, fallbackMessage: string): boolean => {
+      if (err instanceof AdminApiError && err.status === 401) {
+        if (!redirectedRef.current) {
+          redirectedRef.current = true;
+          router.replace('/admin/login');
+        }
+        return true;
+      }
+      setError(err instanceof Error ? err.message : fallbackMessage);
+      return false;
+    },
+    [router],
+  );
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -57,17 +79,19 @@ export default function AdminKnowledgePage() {
       setDocs(list);
       setMe(user);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Could not load knowledge docs',
-      );
+      handleApiError(err, 'Could not load knowledge docs');
     } finally {
-      setLoading(false);
+      if (!redirectedRef.current) {
+        setLoading(false);
+      }
     }
-  }, [filterCategory, filterStatus]);
+  }, [filterCategory, filterStatus, handleApiError]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  const isAdmin = me?.role === 'admin';
 
   function openNewForm() {
     setEditingId(null);
@@ -75,6 +99,8 @@ export default function AdminKnowledgePage() {
     setCategory('faq');
     setAudience('customer_facing');
     setContent('');
+    setError(null);
+    setNotice(null);
     setShowForm(true);
   }
 
@@ -84,21 +110,37 @@ export default function AdminKnowledgePage() {
     setCategory(doc.category);
     setAudience(doc.audience);
     setContent(doc.content);
+    setError(null);
+    setNotice(null);
     setShowForm(true);
   }
 
   async function handleSave(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!title.trim() || !content.trim()) {
+    if (!isAdmin || saving) {
       return;
     }
+    const trimmedTitle = title.trim();
+    const trimmedContent = content.trim();
+    if (trimmedTitle.length < 3 || trimmedTitle.length > 255) {
+      setError('Title must be between 3 and 255 characters.');
+      setNotice(null);
+      return;
+    }
+    if (trimmedContent.length < 10 || trimmedContent.length > 8000) {
+      setError('Content must be between 10 and 8000 characters.');
+      setNotice(null);
+      return;
+    }
+
     setSaving(true);
     setError(null);
+    setNotice(null);
     const payload = {
-      title: title.trim(),
+      title: trimmedTitle,
       category,
       audience,
-      content: content.trim(),
+      content: trimmedContent,
     };
     try {
       if (editingId) {
@@ -106,36 +148,60 @@ export default function AdminKnowledgePage() {
           method: 'PATCH',
           body: JSON.stringify(payload),
         });
+        setNotice(
+          'Knowledge document updated and reset to draft for re-approval.',
+        );
       } else {
         await adminFetch('/api/admin/knowledge', {
           method: 'POST',
           body: JSON.stringify(payload),
         });
+        setNotice('Knowledge document created as draft.');
       }
       setShowForm(false);
       await loadAll();
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Could not save knowledge doc',
-      );
+      handleApiError(err, 'Could not save knowledge doc');
     } finally {
-      setSaving(false);
+      if (!redirectedRef.current) {
+        setSaving(false);
+      }
     }
   }
 
   async function handleAction(docId: string, action: 'approve' | 'archive') {
+    if (!isAdmin || actingId !== null) {
+      return;
+    }
+    const confirmMessage =
+      action === 'approve'
+        ? 'Approve this knowledge document? Customer-facing approved documents are shared with the AI consultant.'
+        : 'Archive this knowledge document? It will no longer be shared with the AI consultant.';
+    if (!window.confirm(confirmMessage)) {
+      return;
+    }
+
+    setActingId(docId);
     setError(null);
+    setNotice(null);
     try {
       await adminFetch(`/api/admin/knowledge/${docId}/${action}`, {
         method: 'POST',
       });
+      setNotice(
+        action === 'approve'
+          ? 'Knowledge document approved.'
+          : 'Knowledge document archived.',
+      );
       await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : `Could not ${action} doc`);
+      handleApiError(err, `Could not ${action} doc`);
+    } finally {
+      if (!redirectedRef.current) {
+        setActingId(null);
+      }
     }
   }
-
-  const isAdmin = me?.role === 'admin';
 
   return (
     <div className="admin-container">
@@ -191,10 +257,16 @@ export default function AdminKnowledgePage() {
           {error}
         </p>
       )}
+      {notice && (
+        <div className="admin-banner success" role="status">
+          <span>{notice}</span>
+        </div>
+      )}
 
       {showForm && (
         <form
           className="admin-card"
+          noValidate
           onSubmit={handleSave}
           style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
         >
@@ -207,7 +279,9 @@ export default function AdminKnowledgePage() {
             <label htmlFor="kb-title">Title</label>
             <input
               className="admin-input"
+              disabled={saving}
               id="kb-title"
+              maxLength={255}
               onChange={(e) => setTitle(e.target.value)}
               required
               value={title}
@@ -218,6 +292,7 @@ export default function AdminKnowledgePage() {
               <label htmlFor="kb-category">Category</label>
               <select
                 className="admin-select"
+                disabled={saving}
                 id="kb-category"
                 onChange={(e) =>
                   setCategory(e.target.value as KnowledgeCategory)
@@ -235,6 +310,7 @@ export default function AdminKnowledgePage() {
               <label htmlFor="kb-audience">Audience</label>
               <select
                 className="admin-select"
+                disabled={saving}
                 id="kb-audience"
                 onChange={(e) =>
                   setAudience(
@@ -252,7 +328,9 @@ export default function AdminKnowledgePage() {
             <label htmlFor="kb-content">Approved Content</label>
             <textarea
               className="admin-input"
+              disabled={saving}
               id="kb-content"
+              maxLength={8000}
               onChange={(e) => setContent(e.target.value)}
               required
               rows={4}
@@ -265,6 +343,7 @@ export default function AdminKnowledgePage() {
             </button>
             <button
               className="admin-btn"
+              disabled={saving}
               onClick={() => setShowForm(false)}
               type="button"
             >
@@ -277,6 +356,8 @@ export default function AdminKnowledgePage() {
       <div className="admin-table-wrap">
         {loading ? (
           <p className="admin-empty">Loading knowledge base…</p>
+        ) : !docs ? (
+          <p className="admin-empty">Knowledge documents are unavailable.</p>
         ) : docs.length === 0 ? (
           <p className="admin-empty">No knowledge documents found.</p>
         ) : (
@@ -327,6 +408,7 @@ export default function AdminKnowledgePage() {
                       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                         <button
                           className="admin-btn"
+                          disabled={actingId === doc.id}
                           onClick={() => openEditForm(doc)}
                           type="button"
                         >
@@ -335,6 +417,7 @@ export default function AdminKnowledgePage() {
                         {doc.approval_status !== 'approved' && (
                           <button
                             className="admin-btn primary"
+                            disabled={actingId === doc.id}
                             onClick={() => void handleAction(doc.id, 'approve')}
                             type="button"
                           >
@@ -344,6 +427,7 @@ export default function AdminKnowledgePage() {
                         {doc.approval_status !== 'archived' && (
                           <button
                             className="admin-btn danger"
+                            disabled={actingId === doc.id}
                             onClick={() => void handleAction(doc.id, 'archive')}
                             type="button"
                           >
