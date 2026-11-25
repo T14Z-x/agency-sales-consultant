@@ -1,8 +1,10 @@
 'use client';
 
-import { FormEvent, useCallback, useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 
 import {
+  AdminApiError,
   AdminUser,
   DIVISION_LABELS,
   DivisionKey,
@@ -11,12 +13,16 @@ import {
 } from '../lib';
 
 export default function AdminServicesPage() {
-  const [services, setServices] = useState<ServiceItem[]>([]);
+  const router = useRouter();
+  const redirectedRef = useRef(false);
+
+  const [services, setServices] = useState<ServiceItem[] | null>(null);
   const [me, setMe] = useState<AdminUser | null>(null);
   const [filterStatus, setFilterStatus] = useState<string>('');
   const [filterDivision, setFilterDivision] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -27,6 +33,22 @@ export default function AdminServicesPage() {
   const [exclusionsText, setExclusionsText] = useState('');
   const [requiresDiscovery, setRequiresDiscovery] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [actingId, setActingId] = useState<string | null>(null);
+
+  const handleApiError = useCallback(
+    (err: unknown, fallbackMessage: string): boolean => {
+      if (err instanceof AdminApiError && err.status === 401) {
+        if (!redirectedRef.current) {
+          redirectedRef.current = true;
+          router.replace('/admin/login');
+        }
+        return true;
+      }
+      setError(err instanceof Error ? err.message : fallbackMessage);
+      return false;
+    },
+    [router],
+  );
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -47,15 +69,19 @@ export default function AdminServicesPage() {
       setServices(list);
       setMe(user);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not load services');
+      handleApiError(err, 'Could not load services');
     } finally {
-      setLoading(false);
+      if (!redirectedRef.current) {
+        setLoading(false);
+      }
     }
-  }, [filterStatus, filterDivision]);
+  }, [filterStatus, filterDivision, handleApiError]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  const isAdmin = me?.role === 'admin';
 
   function openNewForm() {
     setEditingId(null);
@@ -65,6 +91,8 @@ export default function AdminServicesPage() {
     setCapabilitiesText('');
     setExclusionsText('');
     setRequiresDiscovery(false);
+    setError(null);
+    setNotice(null);
     setShowForm(true);
   }
 
@@ -76,20 +104,36 @@ export default function AdminServicesPage() {
     setCapabilitiesText(svc.capabilities.join(', '));
     setExclusionsText(svc.exclusions.join(', '));
     setRequiresDiscovery(svc.requires_discovery);
+    setError(null);
+    setNotice(null);
     setShowForm(true);
   }
 
   async function handleSave(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!name.trim() || !description.trim()) {
+    if (!isAdmin || saving) {
       return;
     }
+    const trimmedName = name.trim();
+    const trimmedDesc = description.trim();
+    if (trimmedName.length < 2 || trimmedName.length > 160) {
+      setError('Service name must be between 2 and 160 characters.');
+      setNotice(null);
+      return;
+    }
+    if (trimmedDesc.length < 5 || trimmedDesc.length > 2000) {
+      setError('Description must be between 5 and 2000 characters.');
+      setNotice(null);
+      return;
+    }
+
     setSaving(true);
     setError(null);
+    setNotice(null);
     const payload = {
       division,
-      name: name.trim(),
-      description: description.trim(),
+      name: trimmedName,
+      description: trimmedDesc,
       capabilities: capabilitiesText
         .split(',')
         .map((s) => s.trim())
@@ -106,36 +150,56 @@ export default function AdminServicesPage() {
           method: 'PATCH',
           body: JSON.stringify(payload),
         });
+        setNotice('Service updated and reset to draft for re-approval.');
       } else {
         await adminFetch('/api/admin/services', {
           method: 'POST',
           body: JSON.stringify(payload),
         });
+        setNotice('Service created as draft.');
       }
       setShowForm(false);
       await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save service');
+      handleApiError(err, 'Could not save service');
     } finally {
-      setSaving(false);
+      if (!redirectedRef.current) {
+        setSaving(false);
+      }
     }
   }
 
   async function handleAction(serviceId: string, action: 'approve' | 'archive') {
+    if (!isAdmin || actingId !== null) {
+      return;
+    }
+    const confirmMessage =
+      action === 'approve'
+        ? 'Approve this service? It will become eligible for live AI recommendations.'
+        : 'Archive this service? It will no longer be recommended to visitors.';
+    if (!window.confirm(confirmMessage)) {
+      return;
+    }
+
+    setActingId(serviceId);
     setError(null);
+    setNotice(null);
     try {
       await adminFetch(`/api/admin/services/${serviceId}/${action}`, {
         method: 'POST',
       });
+      setNotice(
+        action === 'approve' ? 'Service approved.' : 'Service archived.',
+      );
       await loadAll();
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : `Could not ${action} service`,
-      );
+      handleApiError(err, `Could not ${action} service`);
+    } finally {
+      if (!redirectedRef.current) {
+        setActingId(null);
+      }
     }
   }
-
-  const isAdmin = me?.role === 'admin';
 
   return (
     <div className="admin-container">
@@ -189,9 +253,19 @@ export default function AdminServicesPage() {
           {error}
         </p>
       )}
+      {notice && (
+        <div className="admin-banner success" role="status">
+          <span>{notice}</span>
+        </div>
+      )}
 
       {showForm && (
-        <form className="admin-card" onSubmit={handleSave} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <form
+          className="admin-card"
+          noValidate
+          onSubmit={handleSave}
+          style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
+        >
           <h2 style={{ margin: 0, fontSize: '1.05rem' }}>
             {editingId ? 'Edit Service (resets to Draft for re-approval)' : 'New Service'}
           </h2>
@@ -199,6 +273,7 @@ export default function AdminServicesPage() {
             <label htmlFor="svc-div">Division</label>
             <select
               className="admin-select"
+              disabled={saving}
               id="svc-div"
               onChange={(e) => setDivision(e.target.value as DivisionKey)}
               value={division}
@@ -213,7 +288,9 @@ export default function AdminServicesPage() {
             <label htmlFor="svc-name">Service Name</label>
             <input
               className="admin-input"
+              disabled={saving}
               id="svc-name"
+              maxLength={160}
               onChange={(e) => setName(e.target.value)}
               required
               value={name}
@@ -223,7 +300,9 @@ export default function AdminServicesPage() {
             <label htmlFor="svc-desc">Description</label>
             <textarea
               className="admin-input"
+              disabled={saving}
               id="svc-desc"
+              maxLength={2000}
               onChange={(e) => setDescription(e.target.value)}
               required
               rows={3}
@@ -234,6 +313,7 @@ export default function AdminServicesPage() {
             <label htmlFor="svc-caps">Capabilities (comma-separated)</label>
             <input
               className="admin-input"
+              disabled={saving}
               id="svc-caps"
               onChange={(e) => setCapabilitiesText(e.target.value)}
               placeholder="product catalogue, cart, checkout, payment gateway"
@@ -244,18 +324,38 @@ export default function AdminServicesPage() {
             <label htmlFor="svc-excls">Exclusions (comma-separated)</label>
             <input
               className="admin-input"
+              disabled={saving}
               id="svc-excls"
               onChange={(e) => setExclusionsText(e.target.value)}
               placeholder="native mobile apps, custom ERP"
               value={exclusionsText}
             />
           </div>
+          <label
+            htmlFor="svc-discovery"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 8,
+              fontSize: '0.9rem',
+            }}
+          >
+            <input
+              checked={requiresDiscovery}
+              disabled={saving}
+              id="svc-discovery"
+              onChange={(e) => setRequiresDiscovery(e.target.checked)}
+              type="checkbox"
+            />
+            <span>Requires discovery</span>
+          </label>
           <div style={{ display: 'flex', gap: 10 }}>
             <button className="admin-btn primary" disabled={saving} type="submit">
               {saving ? 'Saving…' : 'Save Service'}
             </button>
             <button
               className="admin-btn"
+              disabled={saving}
               onClick={() => setShowForm(false)}
               type="button"
             >
@@ -268,6 +368,8 @@ export default function AdminServicesPage() {
       <div className="admin-table-wrap">
         {loading ? (
           <p className="admin-empty">Loading service catalogue…</p>
+        ) : !services ? (
+          <p className="admin-empty">Services are unavailable.</p>
         ) : services.length === 0 ? (
           <p className="admin-empty">No services found.</p>
         ) : (
@@ -332,6 +434,7 @@ export default function AdminServicesPage() {
                       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                         <button
                           className="admin-btn"
+                          disabled={actingId === svc.id}
                           onClick={() => openEditForm(svc)}
                           type="button"
                         >
@@ -340,6 +443,7 @@ export default function AdminServicesPage() {
                         {svc.approval_status !== 'approved' && (
                           <button
                             className="admin-btn primary"
+                            disabled={actingId === svc.id}
                             onClick={() => void handleAction(svc.id, 'approve')}
                             type="button"
                           >
@@ -349,6 +453,7 @@ export default function AdminServicesPage() {
                         {svc.approval_status !== 'archived' && (
                           <button
                             className="admin-btn danger"
+                            disabled={actingId === svc.id}
                             onClick={() => void handleAction(svc.id, 'archive')}
                             type="button"
                           >
