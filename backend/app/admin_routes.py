@@ -72,7 +72,7 @@ from app.retention import (
     run_retention_cleanup,
 )
 from app.sales_intelligence import recompute_lead_intelligence
-from app.storage import StorageError, delete_image
+from app.storage import StorageError, delete_image, read_image_bytes
 from app.usage_controls import (
     KEY_DAILY_CAP,
     KEY_INPUT_COST,
@@ -643,7 +643,7 @@ def get_admin_conversation(
                 mime_type=att.mime_type,
                 original_filename=att.original_filename,
                 size_bytes=att.size_bytes,
-                url=f"/api/conversations/{att.conversation_id}/attachments/{att.id}",
+                url=f"/api/admin/conversations/{att.conversation_id}/attachments/{att.id}",
                 visual_summary=att.visual_summary,
             )
         messages.append(
@@ -664,6 +664,40 @@ def get_admin_conversation(
         preferred_language=conversation.preferred_language,
         created_at=conversation.created_at,
         messages=messages,
+    )
+
+
+@router.get("/conversations/{conversation_id}/attachments/{attachment_id}")
+def get_admin_attachment(
+    conversation_id: str,
+    attachment_id: str,
+    _: AdminUser = Depends(require_operator),
+    db: Session = Depends(get_db),
+):
+    attachment = db.scalar(
+        select(MessageAttachmentRecord).where(
+            MessageAttachmentRecord.id == attachment_id,
+            MessageAttachmentRecord.conversation_id == conversation_id,
+        )
+    )
+    if attachment is None:
+        raise HTTPException(status_code=404, detail="Attachment not found")
+
+    try:
+        data = read_image_bytes(attachment.storage_key)
+    except (FileNotFoundError, StorageError) as error:
+        raise HTTPException(
+            status_code=404, detail="Attachment file not found"
+        ) from error
+
+    return Response(
+        content=data,
+        media_type=attachment.mime_type,
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Content-Disposition": "inline",
+            "Cache-Control": "private, no-store",
+        },
     )
 
 

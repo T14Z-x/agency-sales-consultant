@@ -1,12 +1,28 @@
 'use client';
 
 import Link from 'next/link';
-import { FormEvent, useCallback, useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 
-import { AdminConversationList, adminFetch, formatTimestamp } from '../lib';
+import {
+  AdminApiError,
+  AdminConversationList,
+  adminFetch,
+  formatTimestamp,
+} from '../lib';
 
 export default function AdminConversationsPage() {
-  const [search, setSearch] = useState('');
+  const router = useRouter();
+  const redirectedRef = useRef(false);
+
+  const [search, setSearch] = useState(() =>
+    typeof window !== 'undefined'
+      ? new URLSearchParams(window.location.search).get('q') ?? ''
+      : '',
+  );
+  const searchRef = useRef(search);
+  searchRef.current = search;
+
   const [language, setLanguage] = useState('');
   const [onlyWithImages, setOnlyWithImages] = useState(false);
   const [data, setData] = useState<AdminConversationList | null>(null);
@@ -34,29 +50,32 @@ export default function AdminConversationsPage() {
         );
         setData(result);
       } catch (err) {
+        if (err instanceof AdminApiError && err.status === 401) {
+          if (!redirectedRef.current) {
+            redirectedRef.current = true;
+            router.replace('/admin/login');
+          }
+          return;
+        }
         setError(
           err instanceof Error ? err.message : 'Could not load conversations',
         );
       } finally {
-        setLoading(false);
+        if (!redirectedRef.current) {
+          setLoading(false);
+        }
       }
     },
-    [],
+    [router],
   );
 
   useEffect(() => {
-    const initialQuery =
-      typeof window !== 'undefined'
-        ? new URLSearchParams(window.location.search).get('q') ?? ''
-        : '';
-    if (initialQuery) {
-      setSearch(initialQuery);
-    }
-    void loadConversations(initialQuery, language, onlyWithImages);
+    void loadConversations(searchRef.current, language, onlyWithImages);
   }, [language, onlyWithImages, loadConversations]);
 
   function handleSearchSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (loading) return;
     void loadConversations(search, language, onlyWithImages);
   }
 
@@ -75,6 +94,7 @@ export default function AdminConversationsPage() {
         <input
           aria-label="Search by title or conversation ID"
           className="admin-input"
+          maxLength={100}
           onChange={(event) => setSearch(event.target.value)}
           placeholder="Search by title or conversation ID…"
           value={search}
@@ -106,7 +126,7 @@ export default function AdminConversationsPage() {
           />
           <span>With images only</span>
         </label>
-        <button className="admin-btn primary" type="submit">
+        <button className="admin-btn primary" disabled={loading} type="submit">
           Search
         </button>
       </form>
