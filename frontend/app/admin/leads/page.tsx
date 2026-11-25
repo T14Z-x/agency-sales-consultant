@@ -1,46 +1,71 @@
 'use client';
 
 import Link from 'next/link';
-import { FormEvent, useCallback, useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 
-import { LeadListResponse, adminFetch, formatTimestamp } from '../lib';
+import {
+  AdminApiError,
+  LeadListResponse,
+  adminFetch,
+  formatTimestamp,
+} from '../lib';
 
 export default function AdminLeadsPage() {
+  const router = useRouter();
+  const redirectedRef = useRef(false);
+
   const [search, setSearch] = useState('');
+  const searchRef = useRef(search);
+  searchRef.current = search;
+
   const [stage, setStage] = useState('');
   const [data, setData] = useState<LeadListResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const loadLeads = useCallback(async (qText: string, stageFilter: string) => {
-    setLoading(true);
-    setError(null);
-    const params = new URLSearchParams();
-    if (qText.trim()) {
-      params.set('q', qText.trim());
-    }
-    if (stageFilter) {
-      params.set('stage', stageFilter);
-    }
-    const qs = params.toString();
-    try {
-      const res = await adminFetch<LeadListResponse>(
-        `/api/admin/leads${qs ? `?${qs}` : ''}`,
-      );
-      setData(res);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not load leads');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const loadLeads = useCallback(
+    async (qText: string, stageFilter: string) => {
+      setLoading(true);
+      setError(null);
+      const params = new URLSearchParams();
+      if (qText.trim()) {
+        params.set('q', qText.trim());
+      }
+      if (stageFilter) {
+        params.set('stage', stageFilter);
+      }
+      const qs = params.toString();
+      try {
+        const res = await adminFetch<LeadListResponse>(
+          `/api/admin/leads${qs ? `?${qs}` : ''}`,
+        );
+        setData(res);
+      } catch (err) {
+        if (err instanceof AdminApiError && err.status === 401) {
+          if (!redirectedRef.current) {
+            redirectedRef.current = true;
+            router.replace('/admin/login');
+          }
+          return;
+        }
+        setError(err instanceof Error ? err.message : 'Could not load leads');
+      } finally {
+        if (!redirectedRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [router],
+  );
 
   useEffect(() => {
-    void loadLeads('', stage);
+    void loadLeads(searchRef.current, stage);
   }, [stage, loadLeads]);
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (loading) return;
     void loadLeads(search, stage);
   }
 
@@ -60,6 +85,7 @@ export default function AdminLeadsPage() {
         <input
           aria-label="Search leads"
           className="admin-input"
+          maxLength={100}
           onChange={(e) => setSearch(e.target.value)}
           placeholder="Search by company, contact, email, or ID…"
           value={search}
@@ -78,7 +104,7 @@ export default function AdminLeadsPage() {
           <option value="won">Won</option>
           <option value="lost">Lost</option>
         </select>
-        <button className="admin-btn primary" type="submit">
+        <button className="admin-btn primary" disabled={loading} type="submit">
           Search
         </button>
       </form>
@@ -92,7 +118,9 @@ export default function AdminLeadsPage() {
       <div className="admin-table-wrap">
         {loading ? (
           <p className="admin-empty">Loading leads…</p>
-        ) : !data || data.items.length === 0 ? (
+        ) : !data ? (
+          <p className="admin-empty">Leads are unavailable.</p>
+        ) : data.items.length === 0 ? (
           <p className="admin-empty">
             No leads yet. Start a conversation on the chat page to extract facts
             automatically.

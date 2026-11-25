@@ -1,18 +1,29 @@
 'use client';
 
 import Link from 'next/link';
-import { useParams } from 'next/navigation';
-import { FormEvent, useCallback, useEffect, useState } from 'react';
+import { useParams, useRouter } from 'next/navigation';
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 
-import { LeadDetailResponse, adminFetch, formatTimestamp } from '../../lib';
+import {
+  AdminApiError,
+  LeadDetailResponse,
+  adminFetch,
+  formatTimestamp,
+} from '../../lib';
 
 export default function AdminLeadDetailPage() {
   const params = useParams<{ id: string }>();
+  const router = useRouter();
+  const redirectedRef = useRef(false);
   const leadId = params.id;
 
   const [lead, setLead] = useState<LeadDetailResponse | null>(null);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [updatingFactId, setUpdatingFactId] = useState<string | null>(null);
+  const [addingNote, setAddingNote] = useState(false);
 
   const [contactName, setContactName] = useState('');
   const [contactEmail, setContactEmail] = useState('');
@@ -24,6 +35,21 @@ export default function AdminLeadDetailPage() {
   const [factEditText, setFactEditText] = useState('');
   const [noteBody, setNoteBody] = useState('');
 
+  const handleApiError = useCallback(
+    (err: unknown, fallbackMessage: string): boolean => {
+      if (err instanceof AdminApiError && err.status === 401) {
+        if (!redirectedRef.current) {
+          redirectedRef.current = true;
+          router.replace('/admin/login');
+        }
+        return true;
+      }
+      setError(err instanceof Error ? err.message : fallbackMessage);
+      return false;
+    },
+    [router],
+  );
+
   const syncForm = (data: LeadDetailResponse) => {
     setContactName(data.contact_name ?? '');
     setContactEmail(data.contact_email ?? '');
@@ -32,27 +58,37 @@ export default function AdminLeadDetailPage() {
     setStage(data.stage);
   };
 
-  const loadLead = useCallback(async () => {
-    setError(null);
-    try {
-      const data = await adminFetch<LeadDetailResponse>(
-        `/api/admin/leads/${leadId}`,
-      );
-      setLead(data);
-      syncForm(data);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not load lead');
-    }
-  }, [leadId]);
-
   useEffect(() => {
-    void loadLead();
-  }, [loadLead]);
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    adminFetch<LeadDetailResponse>(`/api/admin/leads/${leadId}`)
+      .then((data) => {
+        if (!cancelled) {
+          setLead(data);
+          syncForm(data);
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        handleApiError(err, 'Could not load lead');
+      })
+      .finally(() => {
+        if (!cancelled && !redirectedRef.current) {
+          setLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [leadId, handleApiError]);
 
   async function handleLeadUpdate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (saving) return;
     setSaving(true);
     setError(null);
+    setNotice(null);
     try {
       const updated = await adminFetch<LeadDetailResponse>(
         `/api/admin/leads/${leadId}`,
@@ -69,10 +105,13 @@ export default function AdminLeadDetailPage() {
       );
       setLead(updated);
       syncForm(updated);
+      setNotice('Lead details saved.');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not update lead');
+      handleApiError(err, 'Could not update lead');
     } finally {
-      setSaving(false);
+      if (!redirectedRef.current) {
+        setSaving(false);
+      }
     }
   }
 
@@ -81,7 +120,22 @@ export default function AdminLeadDetailPage() {
     status: 'confirmed' | 'corrected' | 'rejected',
     valueText?: string,
   ) {
+    if (updatingFactId !== null) return;
+    let trimmedValue: string | undefined;
+    if (status === 'corrected') {
+      trimmedValue = (valueText ?? '').trim();
+      if (!trimmedValue) {
+        setError('Fact value cannot be blank.');
+        setNotice(null);
+        return;
+      }
+    } else if (valueText !== undefined) {
+      trimmedValue = valueText.trim();
+    }
+
+    setUpdatingFactId(factId);
     setError(null);
+    setNotice(null);
     try {
       const updated = await adminFetch<LeadDetailResponse>(
         `/api/admin/leads/${leadId}/facts/${factId}`,
@@ -89,23 +143,36 @@ export default function AdminLeadDetailPage() {
           method: 'PATCH',
           body: JSON.stringify({
             confirmation_status: status,
-            ...(valueText !== undefined ? { value_text: valueText } : {}),
+            ...(trimmedValue !== undefined ? { value_text: trimmedValue } : {}),
           }),
         },
       );
       setLead(updated);
       setEditingFactId(null);
+      setNotice(
+        status === 'confirmed'
+          ? 'Fact confirmed.'
+          : status === 'corrected'
+            ? 'Fact updated.'
+            : 'Fact rejected.',
+      );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not update fact');
+      handleApiError(err, 'Could not update fact');
+    } finally {
+      if (!redirectedRef.current) {
+        setUpdatingFactId(null);
+      }
     }
   }
 
   async function handleAddNote(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!noteBody.trim()) {
+    if (addingNote || !noteBody.trim()) {
       return;
     }
+    setAddingNote(true);
     setError(null);
+    setNotice(null);
     try {
       const updated = await adminFetch<LeadDetailResponse>(
         `/api/admin/leads/${leadId}/notes`,
@@ -116,20 +183,20 @@ export default function AdminLeadDetailPage() {
       );
       setLead(updated);
       setNoteBody('');
+      setNotice('Internal note added.');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not add note');
+      handleApiError(err, 'Could not add note');
+    } finally {
+      if (!redirectedRef.current) {
+        setAddingNote(false);
+      }
     }
   }
 
-  if (error && !lead) {
+  if (loading) {
     return (
       <div className="admin-container">
-        <Link className="admin-link" href="/admin/leads">
-          ← Back to leads
-        </Link>
-        <p className="error" role="alert">
-          {error}
-        </p>
+        <p className="admin-empty">Loading lead profile…</p>
       </div>
     );
   }
@@ -137,7 +204,14 @@ export default function AdminLeadDetailPage() {
   if (!lead) {
     return (
       <div className="admin-container">
-        <p className="admin-empty">Loading lead profile…</p>
+        <Link className="admin-link" href="/admin/leads">
+          ← Back to leads
+        </Link>
+        {error && (
+          <p className="error" role="alert">
+            {error}
+          </p>
+        )}
       </div>
     );
   }
@@ -174,6 +248,11 @@ export default function AdminLeadDetailPage() {
         <p className="error" role="alert">
           {error}
         </p>
+      )}
+      {notice && (
+        <div className="admin-banner success" role="status">
+          <span>{notice}</span>
+        </div>
       )}
 
       {/* Intelligence & Recommendation Summary */}
@@ -226,7 +305,9 @@ export default function AdminLeadDetailPage() {
             <label htmlFor="lead-company">Company</label>
             <input
               className="admin-input"
+              disabled={saving}
               id="lead-company"
+              maxLength={255}
               onChange={(e) => setCompanyName(e.target.value)}
               value={companyName}
             />
@@ -235,7 +316,9 @@ export default function AdminLeadDetailPage() {
             <label htmlFor="lead-name">Contact Name</label>
             <input
               className="admin-input"
+              disabled={saving}
               id="lead-name"
+              maxLength={255}
               onChange={(e) => setContactName(e.target.value)}
               value={contactName}
             />
@@ -244,7 +327,9 @@ export default function AdminLeadDetailPage() {
             <label htmlFor="lead-email">Email</label>
             <input
               className="admin-input"
+              disabled={saving}
               id="lead-email"
+              maxLength={255}
               onChange={(e) => setContactEmail(e.target.value)}
               type="email"
               value={contactEmail}
@@ -254,7 +339,9 @@ export default function AdminLeadDetailPage() {
             <label htmlFor="lead-phone">Phone</label>
             <input
               className="admin-input"
+              disabled={saving}
               id="lead-phone"
+              maxLength={64}
               onChange={(e) => setContactPhone(e.target.value)}
               value={contactPhone}
             />
@@ -263,6 +350,7 @@ export default function AdminLeadDetailPage() {
             <label htmlFor="lead-stage">Stage</label>
             <select
               className="admin-select"
+              disabled={saving}
               id="lead-stage"
               onChange={(e) => setStage(e.target.value)}
               value={stage}
@@ -310,12 +398,16 @@ export default function AdminLeadDetailPage() {
                     {editingFactId === fact.id ? (
                       <div style={{ display: 'flex', gap: 8 }}>
                         <input
+                          aria-label={`Edit value for ${fact.field_name}`}
                           className="admin-input"
+                          disabled={updatingFactId === fact.id}
+                          maxLength={1000}
                           onChange={(e) => setFactEditText(e.target.value)}
                           value={factEditText}
                         />
                         <button
                           className="admin-btn primary"
+                          disabled={updatingFactId === fact.id}
                           onClick={() =>
                             void handleFactAction(
                               fact.id,
@@ -329,6 +421,7 @@ export default function AdminLeadDetailPage() {
                         </button>
                         <button
                           className="admin-btn"
+                          disabled={updatingFactId === fact.id}
                           onClick={() => setEditingFactId(null)}
                           type="button"
                         >
@@ -368,6 +461,7 @@ export default function AdminLeadDetailPage() {
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                       <button
                         className="admin-btn primary"
+                        disabled={updatingFactId === fact.id}
                         onClick={() =>
                           void handleFactAction(fact.id, 'confirmed')
                         }
@@ -377,6 +471,7 @@ export default function AdminLeadDetailPage() {
                       </button>
                       <button
                         className="admin-btn"
+                        disabled={updatingFactId === fact.id}
                         onClick={() => {
                           setEditingFactId(fact.id);
                           setFactEditText(fact.value_text);
@@ -387,6 +482,7 @@ export default function AdminLeadDetailPage() {
                       </button>
                       <button
                         className="admin-btn danger"
+                        disabled={updatingFactId === fact.id}
                         onClick={() =>
                           void handleFactAction(fact.id, 'rejected')
                         }
@@ -413,13 +509,20 @@ export default function AdminLeadDetailPage() {
           style={{ display: 'flex', gap: 10, marginBottom: 16 }}
         >
           <input
+            aria-label="Internal sales note"
             className="admin-input"
+            disabled={addingNote}
+            maxLength={2000}
             onChange={(e) => setNoteBody(e.target.value)}
             placeholder="Add a note for your team…"
             value={noteBody}
           />
-          <button className="admin-btn primary" type="submit">
-            Add Note
+          <button
+            className="admin-btn primary"
+            disabled={addingNote}
+            type="submit"
+          >
+            {addingNote ? 'Adding…' : 'Add Note'}
           </button>
         </form>
         {lead.notes.length === 0 ? (
