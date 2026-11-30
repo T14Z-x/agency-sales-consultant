@@ -44,3 +44,9 @@ uploads/
 .DS_Store
 .vscode/
 .copilot/
+
+# Local AI coding-agent skills
+.agents/
+
+# TypeScript incremental build metadata
+*.tsbuildinfo
