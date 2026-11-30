@@ -131,8 +131,10 @@ describe('AdminPrivacyPage', () => {
     expect(openRow).not.toBeNull();
 
     await user.click(within(openRow!).getByRole('button', { name: 'Approve & Delete' }));
-
-    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }),
+    );
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(
       fetchMock.mock.calls.some(([, init]) => init?.method === 'PATCH'),
     ).toBe(false);
@@ -172,6 +174,11 @@ describe('AdminPrivacyPage', () => {
     expect(openRow).not.toBeNull();
 
     await user.click(within(openRow!).getByRole('button', { name: 'Approve & Delete' }));
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', {
+        name: 'Approve & Delete',
+      }),
+    );
 
     expect(await screen.findByRole('status')).toHaveTextContent(
       'Privacy request marked completed.',
@@ -220,6 +227,11 @@ describe('AdminPrivacyPage', () => {
     expect(openRow).not.toBeNull();
 
     await user.click(within(openRow!).getByRole('button', { name: 'Approve & Delete' }));
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', {
+        name: 'Approve & Delete',
+      }),
+    );
 
     expect(await screen.findByRole('status')).toHaveTextContent(
       'Privacy request marked completed, but 2 file deletion(s) remain pending retry.',
@@ -287,8 +299,10 @@ describe('AdminPrivacyPage', () => {
     await user.click(
       await screen.findByRole('button', { name: 'Execute Retention Cleanup' }),
     );
-
-    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }),
+    );
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(
       fetchMock.mock.calls.some(([, init]) => init?.method === 'POST'),
     ).toBe(false);
@@ -339,7 +353,11 @@ describe('AdminPrivacyPage', () => {
 
     // Execute cleanup (confirmation required)
     await user.click(screen.getByRole('button', { name: 'Execute Retention Cleanup' }));
-    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', {
+        name: 'Execute Cleanup',
+      }),
+    );
     expect(await screen.findByRole('status')).toHaveTextContent(
       'Retention cleanup executed.',
     );
@@ -422,6 +440,11 @@ describe('AdminPrivacyPage', () => {
       name: 'Approve & Delete',
     });
     await user.click(approveBtn);
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', {
+        name: 'Approve & Delete',
+      }),
+    );
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Privacy request is already completed and cannot be modified.',

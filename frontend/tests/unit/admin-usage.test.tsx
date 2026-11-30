@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import AdminUsagePage from '@/app/admin/usage/page';
@@ -190,14 +190,21 @@ describe('AdminUsagePage', () => {
 
     // Cancel Emergency Pause
     await user.click(await screen.findByRole('button', { name: 'Emergency Pause AI' }));
-    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }),
+    );
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(
       fetchMock.mock.calls.some(([, init]) => init?.method === 'PATCH'),
     ).toBe(false);
 
     // Confirm Emergency Pause
-    confirmSpy.mockReturnValue(true);
     await user.click(screen.getByRole('button', { name: 'Emergency Pause AI' }));
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', {
+        name: 'Enable Emergency Pause',
+      }),
+    );
     expect(
       await screen.findByText('Emergency AI pause enabled. New provider calls are blocked.'),
     ).toBeInTheDocument();
@@ -206,15 +213,21 @@ describe('AdminUsagePage', () => {
     ).toBeInTheDocument();
 
     // Cancel Resume
-    confirmSpy.mockReturnValue(false);
     await user.click(screen.getByRole('button', { name: 'Resume AI Responses' }));
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }),
+    );
     expect(
       fetchMock.mock.calls.filter(([, init]) => init?.method === 'PATCH'),
     ).toHaveLength(1);
 
     // Confirm Resume
-    confirmSpy.mockReturnValue(true);
     await user.click(screen.getByRole('button', { name: 'Resume AI Responses' }));
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', {
+        name: 'Resume AI Responses',
+      }),
+    );
     expect(await screen.findByText('Emergency AI pause disabled.')).toBeInTheDocument();
 
     const patchBodies = fetchMock.mock.calls
@@ -334,14 +347,21 @@ describe('AdminUsagePage', () => {
     await user.clear(dailyInput);
     await user.type(dailyInput, '0');
     await user.click(screen.getByRole('button', { name: 'Save Thresholds & Pricing' }));
-    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }),
+    );
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(
       fetchMock.mock.calls.some(([, init]) => init?.method === 'PATCH'),
     ).toBe(false);
 
     // Zero cap saves when confirmed
-    confirmSpy.mockReturnValue(true);
     await user.click(screen.getByRole('button', { name: 'Save Thresholds & Pricing' }));
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', {
+        name: 'Save $0.00 cap',
+      }),
+    );
     expect(
       await screen.findByText('Spending limits and token pricing saved.'),
     ).toBeInTheDocument();

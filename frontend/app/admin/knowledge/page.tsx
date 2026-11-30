@@ -4,6 +4,15 @@ import { useRouter } from 'next/navigation';
 import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 
 import {
+  AlertBanner,
+  Badge,
+  BadgeTone,
+  Button,
+  ConfirmDialog,
+  EmptyState,
+  PageHeader,
+} from '../../../components/ui';
+import {
   AdminApiError,
   AdminUser,
   KnowledgeCategory,
@@ -19,6 +28,12 @@ const CATEGORY_LABELS: Record<KnowledgeCategory, string> = {
   portfolio: 'Portfolio / Case Study',
   agency_profile: 'Agency Profile',
 };
+
+function approvalTone(status: string): BadgeTone {
+  if (status === 'approved') return 'success';
+  if (status === 'draft') return 'warning';
+  return 'neutral';
+}
 
 export default function AdminKnowledgePage() {
   const router = useRouter();
@@ -42,6 +57,10 @@ export default function AdminKnowledgePage() {
   const [content, setContent] = useState('');
   const [saving, setSaving] = useState(false);
   const [actingId, setActingId] = useState<string | null>(null);
+  const [pendingAction, setPendingAction] = useState<{
+    doc: KnowledgeDocItem;
+    action: 'approve' | 'archive';
+  } | null>(null);
 
   const handleApiError = useCallback(
     (err: unknown, fallbackMessage: string): boolean => {
@@ -169,23 +188,17 @@ export default function AdminKnowledgePage() {
     }
   }
 
-  async function handleAction(docId: string, action: 'approve' | 'archive') {
-    if (!isAdmin || actingId !== null) {
+  async function executeAction() {
+    if (!isAdmin || !pendingAction || actingId !== null) {
       return;
     }
-    const confirmMessage =
-      action === 'approve'
-        ? 'Approve this knowledge document? Customer-facing approved documents are shared with the AI consultant.'
-        : 'Archive this knowledge document? It will no longer be shared with the AI consultant.';
-    if (!window.confirm(confirmMessage)) {
-      return;
-    }
-
-    setActingId(docId);
+    const { doc, action } = pendingAction;
+    setActingId(doc.id);
+    setPendingAction(null);
     setError(null);
     setNotice(null);
     try {
-      await adminFetch(`/api/admin/knowledge/${docId}/${action}`, {
+      await adminFetch(`/api/admin/knowledge/${doc.id}/${action}`, {
         method: 'POST',
       });
       setNotice(
@@ -205,76 +218,77 @@ export default function AdminKnowledgePage() {
 
   return (
     <div className="admin-container">
-      <header className="admin-header">
-        <div>
-          <h1>Approved Knowledge Base</h1>
-          <p>
-            Only <strong>approved</strong> and{' '}
-            <strong>customer-facing</strong> entries are shared with the AI
-            consultant.
-          </p>
-        </div>
-        {isAdmin && (
-          <button
-            className="admin-btn primary"
-            onClick={openNewForm}
-            type="button"
-          >
-            + Add Knowledge Doc
-          </button>
-        )}
-      </header>
+      <PageHeader
+        actions={
+          isAdmin ? (
+            <Button onClick={openNewForm} variant="primary">
+              + Add Knowledge Doc
+            </Button>
+          ) : undefined
+        }
+        description="Only approved and customer-facing entries are shared with the AI consultant."
+        title="Approved Knowledge Base"
+      />
 
-      <div className="admin-filters">
-        <select
-          aria-label="Filter by category"
-          className="admin-select"
-          onChange={(e) => setFilterCategory(e.target.value)}
-          value={filterCategory}
-        >
-          <option value="">All categories</option>
-          {Object.entries(CATEGORY_LABELS).map(([key, label]) => (
-            <option key={key} value={key}>
-              {label}
-            </option>
-          ))}
-        </select>
-        <select
-          aria-label="Filter by approval status"
-          className="admin-select"
-          onChange={(e) => setFilterStatus(e.target.value)}
-          value={filterStatus}
-        >
-          <option value="">All statuses</option>
-          <option value="approved">Approved</option>
-          <option value="draft">Draft</option>
-          <option value="archived">Archived</option>
-        </select>
+      <div className="admin-filter-card">
+        <div className="admin-filters">
+          <label className="sr-only" htmlFor="kb-filter-category">
+            Filter by category
+          </label>
+          <select
+            aria-label="Filter by category"
+            className="admin-select"
+            id="kb-filter-category"
+            onChange={(e) => setFilterCategory(e.target.value)}
+            value={filterCategory}
+          >
+            <option value="">All categories</option>
+            {Object.entries(CATEGORY_LABELS).map(([key, label]) => (
+              <option key={key} value={key}>
+                {label}
+              </option>
+            ))}
+          </select>
+          <label className="sr-only" htmlFor="kb-filter-status">
+            Filter by approval status
+          </label>
+          <select
+            aria-label="Filter by approval status"
+            className="admin-select"
+            id="kb-filter-status"
+            onChange={(e) => setFilterStatus(e.target.value)}
+            value={filterStatus}
+          >
+            <option value="">All statuses</option>
+            <option value="approved">Approved</option>
+            <option value="draft">Draft</option>
+            <option value="archived">Archived</option>
+          </select>
+        </div>
       </div>
 
-      {error && (
-        <p className="error" role="alert">
-          {error}
-        </p>
-      )}
-      {notice && (
-        <div className="admin-banner success" role="status">
-          <span>{notice}</span>
-        </div>
-      )}
+      {error && <AlertBanner tone="error">{error}</AlertBanner>}
+      {notice && <AlertBanner tone="success">{notice}</AlertBanner>}
 
       {showForm && (
         <form
-          className="admin-card"
+          className="admin-card admin-stack"
           noValidate
           onSubmit={handleSave}
-          style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
         >
-          <h2 style={{ margin: 0, fontSize: '1.05rem' }}>
-            {editingId
-              ? 'Edit Knowledge Doc (resets to Draft for re-approval)'
-              : 'New Knowledge Doc'}
-          </h2>
+          <div className="admin-card-head" style={{ marginBottom: 0 }}>
+            <div>
+              <h2>
+                {editingId
+                  ? 'Edit Knowledge Doc (resets to Draft for re-approval)'
+                  : 'New Knowledge Doc'}
+              </h2>
+              <p className="admin-card-sub">
+                Author approved policies, FAQs, and process guidance for the AI consultant.
+              </p>
+            </div>
+          </div>
+
           <div className="admin-field">
             <label htmlFor="kb-title">Title</label>
             <input
@@ -287,7 +301,8 @@ export default function AdminKnowledgePage() {
               value={title}
             />
           </div>
-          <div className="admin-grid">
+
+          <div className="admin-form-grid">
             <div className="admin-field">
               <label htmlFor="kb-category">Category</label>
               <select
@@ -320,14 +335,17 @@ export default function AdminKnowledgePage() {
                 value={audience}
               >
                 <option value="customer_facing">Customer facing</option>
-                <option value="internal_only">Internal only (never sent to AI)</option>
+                <option value="internal_only">
+                  Internal only (never sent to AI)
+                </option>
               </select>
             </div>
           </div>
+
           <div className="admin-field">
             <label htmlFor="kb-content">Approved Content</label>
             <textarea
-              className="admin-input"
+              className="admin-textarea"
               disabled={saving}
               id="kb-content"
               maxLength={8000}
@@ -337,112 +355,161 @@ export default function AdminKnowledgePage() {
               value={content}
             />
           </div>
-          <div style={{ display: 'flex', gap: 10 }}>
-            <button className="admin-btn primary" disabled={saving} type="submit">
-              {saving ? 'Saving…' : 'Save Document'}
-            </button>
-            <button
-              className="admin-btn"
-              disabled={saving}
-              onClick={() => setShowForm(false)}
-              type="button"
-            >
-              Cancel
-            </button>
+
+          <div className="admin-form-actions">
+            <div className="admin-actions-row">
+              <Button
+                disabled={saving}
+                loading={saving}
+                type="submit"
+                variant="primary"
+              >
+                {saving ? 'Saving…' : 'Save Document'}
+              </Button>
+              <Button
+                disabled={saving}
+                onClick={() => setShowForm(false)}
+                variant="secondary"
+              >
+                Cancel
+              </Button>
+            </div>
           </div>
         </form>
       )}
 
       <div className="admin-table-wrap">
         {loading ? (
-          <p className="admin-empty">Loading knowledge base…</p>
+          <p className="admin-empty" role="status">
+            Loading knowledge base…
+          </p>
         ) : !docs ? (
-          <p className="admin-empty">Knowledge documents are unavailable.</p>
+          <div className="admin-table-empty">
+            <EmptyState
+              description="Unable to load knowledge documents."
+              title="Knowledge documents are unavailable."
+            />
+          </div>
         ) : docs.length === 0 ? (
-          <p className="admin-empty">No knowledge documents found.</p>
+          <div className="admin-table-empty">
+            <EmptyState
+              description="Adjust your filters or create a new knowledge document."
+              title="No knowledge documents found."
+            />
+          </div>
         ) : (
-          <table className="admin-table">
-            <thead>
-              <tr>
-                <th>Document</th>
-                <th>Category · Audience</th>
-                <th>Status</th>
-                {isAdmin && <th>Actions</th>}
-              </tr>
-            </thead>
-            <tbody>
-              {docs.map((doc) => (
-                <tr key={doc.id}>
-                  <td>
-                    <strong style={{ fontSize: '0.95rem' }}>{doc.title}</strong>
-                    <div
-                      style={{
-                        color: 'var(--ad-muted)',
-                        fontSize: '0.84rem',
-                        marginTop: 5,
-                        maxWidth: 520,
-                      }}
-                    >
-                      {doc.content}
-                    </div>
-                  </td>
-                  <td>
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                      <span className="admin-badge">
-                        {CATEGORY_LABELS[doc.category] ?? doc.category}
-                      </span>
-                      <span className="admin-badge">{doc.audience}</span>
-                    </div>
-                  </td>
-                  <td>
-                    <span
-                      className={`admin-badge${
-                        doc.approval_status === 'approved' ? ' accent' : ''
-                      }`}
-                    >
-                      {doc.approval_status}
-                    </span>
-                  </td>
-                  {isAdmin && (
+          <div className="admin-table-scroll">
+            <table className="admin-table">
+              <thead>
+                <tr>
+                  <th>Document</th>
+                  <th>Category · Audience</th>
+                  <th>Status</th>
+                  {isAdmin && <th>Actions</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {docs.map((doc) => (
+                  <tr key={doc.id}>
                     <td>
-                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                        <button
-                          className="admin-btn"
-                          disabled={actingId === doc.id}
-                          onClick={() => openEditForm(doc)}
-                          type="button"
+                      <strong>{doc.title}</strong>
+                      <div className="admin-field-hint">{doc.content}</div>
+                    </td>
+                    <td>
+                      <div className="admin-actions-row">
+                        <Badge tone="neutral">
+                          {CATEGORY_LABELS[doc.category] ?? doc.category}
+                        </Badge>
+                        <Badge
+                          tone={
+                            doc.audience === 'customer_facing'
+                              ? 'info'
+                              : 'warning'
+                          }
                         >
-                          Edit
-                        </button>
-                        {doc.approval_status !== 'approved' && (
-                          <button
-                            className="admin-btn primary"
-                            disabled={actingId === doc.id}
-                            onClick={() => void handleAction(doc.id, 'approve')}
-                            type="button"
-                          >
-                            Approve
-                          </button>
-                        )}
-                        {doc.approval_status !== 'archived' && (
-                          <button
-                            className="admin-btn danger"
-                            disabled={actingId === doc.id}
-                            onClick={() => void handleAction(doc.id, 'archive')}
-                            type="button"
-                          >
-                            Archive
-                          </button>
-                        )}
+                          {doc.audience}
+                        </Badge>
                       </div>
                     </td>
-                  )}
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                    <td>
+                      <Badge dot tone={approvalTone(doc.approval_status)}>
+                        {doc.approval_status}
+                      </Badge>
+                    </td>
+                    {isAdmin && (
+                      <td>
+                        <div className="admin-actions-row">
+                          <Button
+                            disabled={actingId === doc.id}
+                            onClick={() => openEditForm(doc)}
+                            size="sm"
+                            variant="secondary"
+                          >
+                            Edit
+                          </Button>
+                          {doc.approval_status !== 'approved' && (
+                            <Button
+                              disabled={actingId === doc.id}
+                              onClick={() =>
+                                setPendingAction({ doc, action: 'approve' })
+                              }
+                              size="sm"
+                              variant="primary"
+                            >
+                              Approve
+                            </Button>
+                          )}
+                          {doc.approval_status !== 'archived' && (
+                            <Button
+                              disabled={actingId === doc.id}
+                              onClick={() =>
+                                setPendingAction({ doc, action: 'archive' })
+                              }
+                              size="sm"
+                              variant="danger"
+                            >
+                              Archive
+                            </Button>
+                          )}
+                        </div>
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
+
+      <ConfirmDialog
+        busy={actingId !== null}
+        cancelLabel="Cancel"
+        confirmLabel={
+          pendingAction?.action === 'approve'
+            ? 'Approve document'
+            : 'Archive document'
+        }
+        consequence={
+          pendingAction?.action === 'approve'
+            ? 'Customer-facing approved documents are immediately shared with the AI consultant.'
+            : 'This document will no longer be shared with the AI consultant.'
+        }
+        description={
+          pendingAction?.action === 'approve'
+            ? `Approve "${pendingAction.doc.title}"?`
+            : `Archive "${pendingAction?.doc.title ?? ''}"?`
+        }
+        onCancel={() => setPendingAction(null)}
+        onConfirm={() => void executeAction()}
+        open={pendingAction !== null}
+        title={
+          pendingAction?.action === 'approve'
+            ? 'Approve knowledge document'
+            : 'Archive knowledge document'
+        }
+        tone={pendingAction?.action === 'archive' ? 'danger' : 'primary'}
+      />
     </div>
   );
 }

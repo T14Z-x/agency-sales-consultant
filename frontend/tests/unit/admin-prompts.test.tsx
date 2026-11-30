@@ -164,6 +164,11 @@ describe('AdminPromptsPage', () => {
 
     // Rollback 409 conflict remains visible after state refresh
     await user.click(screen.getByRole('button', { name: 'Rollback' }));
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', {
+        name: 'Rollback Live Prompt',
+      }),
+    );
     await waitFor(() => {
       expect(
         screen.queryByText('Loading prompt configurations…'),
@@ -477,10 +482,20 @@ describe('AdminPromptsPage', () => {
 
     // Approve validated & tested draft
     await user.click(await screen.findByRole('button', { name: '3. Approve' }));
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', {
+        name: 'Approve Version',
+      }),
+    );
     expect(await screen.findByText(/Approved human v1\./)).toBeInTheDocument();
 
     // 409 publish conflict preserves error banner and keeps approved state
     await user.click(screen.getByRole('button', { name: '4. Publish Live' }));
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', {
+        name: 'Publish Live',
+      }),
+    );
     await waitFor(() => {
       expect(
         screen.queryByText('Loading prompt configurations…'),
@@ -494,6 +509,11 @@ describe('AdminPromptsPage', () => {
     // Successful publish
     publishMode = 'ok';
     await user.click(screen.getByRole('button', { name: '4. Publish Live' }));
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', {
+        name: 'Publish Live',
+      }),
+    );
     expect(await screen.findByText(/Published human v1\./)).toBeInTheDocument();
     expect(screen.getByText(/Database Prompt Active:/)).toBeInTheDocument();
   });
@@ -537,10 +557,19 @@ describe('AdminPromptsPage', () => {
 
     render(<AdminPromptsPage />);
     await user.click(await screen.findByRole('button', { name: '3. Approve' }));
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }),
+    );
     await user.click(screen.getByRole('button', { name: 'Optional: Live Gemini Test' }));
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }),
+    );
     await user.click(screen.getByRole('button', { name: 'Rollback' }));
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }),
+    );
 
-    expect(confirmSpy).toHaveBeenCalledTimes(3);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(
       fetchMock.mock.calls.some(([, init]) => init?.method === 'POST'),
     ).toBe(false);

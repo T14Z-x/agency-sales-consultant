@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -176,7 +176,6 @@ describe('AdminConversationDetailPage', () => {
 
   it('requires confirmation before deleting, cancels cleanly, and redirects after confirmed DELETE', async () => {
     const user = userEvent.setup();
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.endsWith('/api/admin/conversations/conv-1') && !init?.method) {
@@ -205,14 +204,20 @@ describe('AdminConversationDetailPage', () => {
 
     // Cancel confirmation -> no DELETE call
     await user.click(deleteBtn);
-    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    const dialog = screen.getByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(
       fetchMock.mock.calls.some(([, init]) => init?.method === 'DELETE'),
     ).toBe(false);
 
     // Confirm -> DELETE sent and redirected
-    confirmSpy.mockReturnValue(true);
     await user.click(deleteBtn);
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', {
+        name: 'Delete permanently',
+      }),
+    );
     await waitFor(() => {
       expect(replaceMock).toHaveBeenCalledWith('/admin/conversations');
     });
@@ -253,6 +258,11 @@ describe('AdminConversationDetailPage', () => {
       name: 'Delete conversation',
     });
     await user.click(deleteBtn);
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', {
+        name: 'Delete permanently',
+      }),
+    );
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Could not remove attachment files',
@@ -309,6 +319,11 @@ describe('AdminConversationDetailPage', () => {
     render(<AdminConversationDetailPage />);
     await user.click(
       await screen.findByRole('button', { name: 'Delete conversation' }),
+    );
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', {
+        name: 'Delete permanently',
+      }),
     );
     await waitFor(() => {
       expect(replaceMock).toHaveBeenCalledWith('/admin/login');

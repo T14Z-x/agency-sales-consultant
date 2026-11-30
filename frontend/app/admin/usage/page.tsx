@@ -1,6 +1,15 @@
 'use client';
 
 import { FormEvent, useEffect, useState } from 'react';
+
+import {
+  AlertBanner,
+  Badge,
+  Button,
+  ConfirmDialog,
+  EmptyState,
+  PageHeader,
+} from '../../../components/ui';
 import {
   AIUsageSummaryResponse,
   AdminApiError,
@@ -26,6 +35,12 @@ export default function AdminUsagePage() {
   const [inputCost, setInputCost] = useState('');
   const [outputCost, setOutputCost] = useState('');
 
+  const [pendingPauseNext, setPendingPauseNext] = useState<boolean | null>(null);
+  const [pendingZeroCapPayload, setPendingZeroCapPayload] = useState<Record<
+    string,
+    number
+  > | null>(null);
+
   async function loadAll() {
     setLoading(true);
     setError(null);
@@ -49,7 +64,9 @@ export default function AdminUsagePage() {
           : '',
       );
     } catch (err) {
-      setError(err instanceof AdminApiError ? err.message : 'Failed to load AI usage.');
+      setError(
+        err instanceof AdminApiError ? err.message : 'Failed to load AI usage.',
+      );
     } finally {
       setLoading(false);
     }
@@ -59,15 +76,11 @@ export default function AdminUsagePage() {
     void loadAll();
   }, []);
 
-  async function togglePause() {
+  const isAdmin = me?.role === 'admin';
+
+  async function executeTogglePause(nextPaused: boolean) {
     if (!summary || !isAdmin || saving) return;
-    const nextPaused = !summary.settings.paused;
-    const confirmMessage = nextPaused
-      ? 'Enable Emergency AI Pause? All new visitor AI provider calls will be blocked immediately.'
-      : 'Resume AI responses? New visitor requests will resume calling the AI provider.';
-    if (!window.confirm(confirmMessage)) {
-      return;
-    }
+    setPendingPauseNext(null);
     setSaving(true);
     setError(null);
     setNotice(null);
@@ -83,7 +96,31 @@ export default function AdminUsagePage() {
       );
       await loadAll();
     } catch (err) {
-      setError(err instanceof AdminApiError ? err.message : 'Could not update pause state.');
+      setError(
+        err instanceof AdminApiError
+          ? err.message
+          : 'Could not update pause state.',
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function submitSettingsPayload(payload: Record<string, number>) {
+    setSaving(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await adminFetch('/api/admin/ai-usage/settings', {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      });
+      setNotice('Spending limits and token pricing saved.');
+      await loadAll();
+    } catch (err) {
+      setError(
+        err instanceof AdminApiError ? err.message : 'Could not save settings.',
+      );
     } finally {
       setSaving(false);
     }
@@ -123,42 +160,29 @@ export default function AdminUsagePage() {
     if (outputCost.trim() !== '') {
       const value = Number(outputCost);
       if (!Number.isFinite(value) || value <= 0) {
-        setError('Output token cost must be a finite number greater than zero.');
+        setError(
+          'Output token cost must be a finite number greater than zero.',
+        );
         return;
       }
       payload.output_cost_per_1m_tokens = value;
     }
 
     if (Object.keys(payload).length === 0) {
-      setError('Enter at least one spending cap or token pricing value before saving.');
+      setError(
+        'Enter at least one spending cap or token pricing value before saving.',
+      );
       return;
     }
 
-    if (
-      (payload.daily_cap_usd === 0 || payload.monthly_cap_usd === 0) &&
-      !window.confirm(
-        'You are saving a $0.00 spending cap, which will block new AI calls. Continue?',
-      )
-    ) {
+    if (payload.daily_cap_usd === 0 || payload.monthly_cap_usd === 0) {
+      setPendingZeroCapPayload(payload);
       return;
     }
 
-    setSaving(true);
-    try {
-      await adminFetch('/api/admin/ai-usage/settings', {
-        method: 'PATCH',
-        body: JSON.stringify(payload),
-      });
-      setNotice('Spending limits and token pricing saved.');
-      await loadAll();
-    } catch (err) {
-      setError(err instanceof AdminApiError ? err.message : 'Could not save settings.');
-    } finally {
-      setSaving(false);
-    }
+    await submitSettingsPayload(payload);
   }
 
-  const isAdmin = me?.role === 'admin';
   const dailyUsedPct = summary
     ? pctOfCap(
         summary.today.estimated_cost_usd + summary.today.reserved_cost_usd,
@@ -166,175 +190,180 @@ export default function AdminUsagePage() {
       )
     : 0;
   const monthlyUsedPct = summary
-    ? pctOfCap(summary.month.estimated_cost_usd, summary.settings.monthly_cap_usd)
+    ? pctOfCap(
+        summary.month.estimated_cost_usd,
+        summary.settings.monthly_cap_usd,
+      )
     : 0;
 
   return (
     <div className="admin-container">
-      <header className="admin-header">
-        <div>
-          <h1>AI Usage &amp; Spending Controls</h1>
-          <p>
-            Monitor provider requests, tokens, estimated spend, rate-limit events, and emergency pause controls.
-          </p>
-        </div>
-        <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-          {summary && (
-            <span className={`admin-badge ${summary.settings.paused ? 'danger' : 'success'}`}>
-              {summary.settings.paused ? 'AI Paused' : 'AI Active'}
-            </span>
-          )}
-          <button
-            className="admin-btn"
-            disabled={loading || saving}
-            onClick={() => void loadAll()}
-            type="button"
-          >
-            Refresh
-          </button>
-          {isAdmin && summary && (
-            <button
-              className={`admin-btn ${summary.settings.paused ? 'primary' : 'danger'}`}
-              disabled={saving}
-              onClick={() => void togglePause()}
-              type="button"
+      <PageHeader
+        actions={
+          <div className="admin-actions-row">
+            {summary && (
+              <Badge dot tone={summary.settings.paused ? 'danger' : 'success'}>
+                {summary.settings.paused ? 'AI Paused' : 'AI Active'}
+              </Badge>
+            )}
+            <Button
+              disabled={loading || saving}
+              onClick={() => void loadAll()}
+              variant="secondary"
             >
-              {summary.settings.paused ? 'Resume AI Responses' : 'Emergency Pause AI'}
-            </button>
-          )}
-        </div>
-      </header>
+              Refresh
+            </Button>
+            {isAdmin && summary && (
+              <Button
+                disabled={saving}
+                onClick={() => setPendingPauseNext(!summary.settings.paused)}
+                variant={summary.settings.paused ? 'primary' : 'danger'}
+              >
+                {summary.settings.paused
+                  ? 'Resume AI Responses'
+                  : 'Emergency Pause AI'}
+              </Button>
+            )}
+          </div>
+        }
+        description="Monitor provider requests, tokens, estimated spend, rate-limit events, and emergency pause controls."
+        title="AI Usage & Spending Controls"
+      />
 
-      {error && (
-        <div className="admin-banner error" role="alert">
-          <span>{error}</span>
-        </div>
-      )}
-      {notice && (
-        <div className="admin-banner success" role="status">
-          <span>{notice}</span>
-        </div>
-      )}
+      {error && <AlertBanner tone="error">{error}</AlertBanner>}
+      {notice && <AlertBanner tone="success">{notice}</AlertBanner>}
 
       {loading ? (
         <div className="admin-card">
-          <p className="admin-empty">Loading AI usage summary…</p>
+          <p className="admin-empty" role="status">
+            Loading AI usage summary…
+          </p>
         </div>
       ) : !summary ? (
-        <div className="admin-card">
-          <p className="admin-empty">AI usage summary is unavailable.</p>
-        </div>
+        <EmptyState
+          description="Verify backend connectivity or try refreshing the usage summary."
+          title="AI usage summary is unavailable."
+        />
       ) : (
         <>
           {isAdmin && summary.settings.spending_protection_enabled === false && (
-            <div className="admin-banner warning" role="status">
-              <div>
-                <strong>Spending protection is disabled:</strong>{' '}
-                AI spending caps are not enforced while{' '}
-                <code>AI_SPENDING_PROTECTION_ENABLED</code> is disabled in backend
-                configuration.
-              </div>
-            </div>
+            <AlertBanner
+              role="status"
+              title="Spending protection is disabled:"
+              tone="warning"
+            >
+              AI spending caps are not enforced while{' '}
+              <code>AI_SPENDING_PROTECTION_ENABLED</code> is disabled in backend
+              configuration.
+            </AlertBanner>
           )}
           {!summary.settings.pricing_configured && (
-            <div className="admin-banner error" role="alert">
-              <div>
-                <strong>Token pricing not configured:</strong>{' '}
-                {summary.settings.pricing_reason ?? 'Configure input and output token pricing below.'}{' '}
-                Spending protection fails closed until valid pricing is set.
-              </div>
-            </div>
+            <AlertBanner title="Token pricing not configured:" tone="error">
+              {summary.settings.pricing_reason ??
+                'Configure input and output token pricing below.'}{' '}
+              Spending protection fails closed until valid pricing is set.
+            </AlertBanner>
           )}
-
           {summary.settings.paused && (
-            <div className="admin-banner error" role="alert">
-              <div>
-                <strong>Emergency AI Pause is ACTIVE:</strong> All new provider calls are blocked while existing conversations and handoffs remain available.
-              </div>
-            </div>
+            <AlertBanner title="Emergency AI Pause is ACTIVE:" tone="error">
+              All new provider calls are blocked while existing conversations
+              and handoffs remain available.
+            </AlertBanner>
           )}
-
           {summary.month.unknown_usage_calls > 0 && (
-            <div className="admin-banner warning">
-              <div>
-                <strong>Review needed:</strong> {summary.month.unknown_usage_calls} completed provider call(s) this month returned without token usage metadata. Conservative reserved costs were retained in spend totals.
-              </div>
-            </div>
+            <AlertBanner role="status" title="Review needed:" tone="warning">
+              {summary.month.unknown_usage_calls} completed provider call(s)
+              this month returned without token usage metadata. Conservative
+              reserved costs were retained in spend totals.
+            </AlertBanner>
           )}
 
-          <section className="admin-kpi-grid">
-            <div className="admin-card">
+          <section aria-label="Usage metrics" className="admin-kpi-grid">
+            <div className="admin-card admin-kpi-card">
               <div className="admin-kpi-top">
                 <span>Today&apos;s Spend</span>
-                <span className="admin-pill-tag">{dailyUsedPct}% of cap</span>
+                <Badge tone={dailyUsedPct >= 85 ? 'warning' : 'neutral'}>
+                  {dailyUsedPct}% of cap
+                </Badge>
               </div>
               <div className="admin-kpi-value">
                 ${summary.today.estimated_cost_usd.toFixed(4)}
               </div>
-              <div className="admin-progress" style={{ marginBottom: 8 }}>
+              <div className="admin-progress">
                 <div className="admin-progress-bar" style={{ flex: 1 }}>
                   <i style={{ width: `${dailyUsedPct}%` }} />
                 </div>
               </div>
               <div className="admin-kpi-sub">
-                Cap <strong>${summary.settings.daily_cap_usd.toFixed(2)}</strong> · Pending ${summary.today.reserved_cost_usd.toFixed(4)}
+                Cap <strong>${summary.settings.daily_cap_usd.toFixed(2)}</strong>{' '}
+                · Pending ${summary.today.reserved_cost_usd.toFixed(4)}
               </div>
             </div>
 
-            <div className="admin-card">
+            <div className="admin-card admin-kpi-card">
               <div className="admin-kpi-top">
                 <span>Month Spend</span>
-                <span className="admin-pill-tag">{monthlyUsedPct}% of cap</span>
+                <Badge tone={monthlyUsedPct >= 85 ? 'warning' : 'neutral'}>
+                  {monthlyUsedPct}% of cap
+                </Badge>
               </div>
               <div className="admin-kpi-value">
                 ${summary.month.estimated_cost_usd.toFixed(4)}
               </div>
-              <div className="admin-progress" style={{ marginBottom: 8 }}>
+              <div className="admin-progress">
                 <div className="admin-progress-bar" style={{ flex: 1 }}>
                   <i style={{ width: `${monthlyUsedPct}%` }} />
                 </div>
               </div>
               <div className="admin-kpi-sub">
-                Monthly Cap <strong>${summary.settings.monthly_cap_usd.toFixed(2)}</strong>
+                Monthly Cap{' '}
+                <strong>${summary.settings.monthly_cap_usd.toFixed(2)}</strong>
               </div>
             </div>
 
-            <div className="admin-card">
+            <div className="admin-card admin-kpi-card">
               <div className="admin-kpi-top">
                 <span>Today&apos;s Requests</span>
-                <span className="admin-pill-tag">24h</span>
+                <Badge tone="neutral">24h</Badge>
               </div>
               <div className="admin-kpi-value">{summary.today.requests}</div>
               <div className="admin-kpi-sub">
-                <strong>{summary.today.completed}</strong> ok · {summary.today.failed} failed · {summary.today.rate_limit_rejections} rate-limited
+                <strong>{summary.today.completed}</strong> ok ·{' '}
+                {summary.today.failed} failed ·{' '}
+                {summary.today.rate_limit_rejections} rate-limited
               </div>
             </div>
 
-            <div className="admin-card">
+            <div className="admin-card admin-kpi-card">
               <div className="admin-kpi-top">
                 <span>Month Tokens</span>
-                <span className="admin-pill-tag">MTD</span>
+                <Badge tone="neutral">MTD</Badge>
               </div>
               <div className="admin-kpi-value">
                 {summary.month.total_tokens.toLocaleString()}
               </div>
               <div className="admin-kpi-sub">
-                In <strong>{summary.month.input_tokens.toLocaleString()}</strong> · Out <strong>{summary.month.output_tokens.toLocaleString()}</strong>
+                In <strong>{summary.month.input_tokens.toLocaleString()}</strong>{' '}
+                · Out{' '}
+                <strong>{summary.month.output_tokens.toLocaleString()}</strong>
               </div>
             </div>
           </section>
 
-          <section className="admin-card">
-            <div className="admin-card-head">
+          <section className="admin-table-wrap">
+            <div className="admin-table-head">
               <h2>Provider &amp; Operation Breakdown (This Month)</h2>
-              <span className="admin-pill-tag">
-                {summary.month.requests} total calls
-              </span>
+              <Badge tone="neutral">{summary.month.requests} total calls</Badge>
             </div>
             {summary.breakdown.length === 0 ? (
-              <p className="admin-empty">No provider calls recorded this month.</p>
+              <div className="admin-table-empty">
+                <EmptyState
+                  description="Provider request telemetry will appear here once visitors interact with the AI consultant."
+                  title="No provider calls recorded this month."
+                />
+              </div>
             ) : (
-              <div className="admin-table-wrap">
+              <div className="admin-table-scroll">
                 <table className="admin-table">
                   <thead>
                     <tr>
@@ -351,23 +380,27 @@ export default function AdminUsagePage() {
                     {summary.breakdown.map((row) => (
                       <tr key={`${row.provider}-${row.model}-${row.operation}`}>
                         <td>
-                          <span className="admin-badge">{row.provider}</span>
+                          <Badge tone="neutral">{row.provider}</Badge>
                         </td>
                         <td>
                           <code className="admin-mono">{row.model}</code>
                         </td>
                         <td>
-                          <span className="admin-badge accent">{row.operation}</span>
+                          <Badge tone="info">{row.operation}</Badge>
                         </td>
-                        <td className="admin-num">{row.requests.toLocaleString()}</td>
+                        <td className="admin-num">
+                          {row.requests.toLocaleString()}
+                        </td>
                         <td className="admin-num">
                           {row.failed > 0 ? (
-                            <span className="admin-badge danger">{row.failed}</span>
+                            <Badge tone="danger">{row.failed}</Badge>
                           ) : (
                             '0'
                           )}
                         </td>
-                        <td className="admin-num">{row.total_tokens.toLocaleString()}</td>
+                        <td className="admin-num">
+                          {row.total_tokens.toLocaleString()}
+                        </td>
                         <td className="admin-num">
                           <strong>${row.estimated_cost_usd.toFixed(5)}</strong>
                         </td>
@@ -383,17 +416,21 @@ export default function AdminUsagePage() {
             <div className="admin-card-head">
               <div>
                 <h2>Spending Thresholds &amp; Provider Token Pricing</h2>
-                <p className="admin-muted" style={{ marginTop: 4 }}>
-                  Verify token pricing against your active Google Gemini billing tier. Values are in USD per 1,000,000 tokens.
+                <p className="admin-card-sub">
+                  Verify token pricing against your active Google Gemini billing
+                  tier. Values are in USD per 1,000,000 tokens.
                 </p>
               </div>
-              <span
-                className={`admin-badge ${
+              <Badge
+                dot
+                tone={
                   summary.settings.pricing_configured ? 'success' : 'danger'
-                }`}
+                }
               >
-                {summary.settings.pricing_configured ? 'Pricing Configured' : 'Pricing Required'}
-              </span>
+                {summary.settings.pricing_configured
+                  ? 'Pricing Configured'
+                  : 'Pricing Required'}
+              </Badge>
             </div>
 
             <form
@@ -414,12 +451,15 @@ export default function AdminUsagePage() {
                   value={dailyCap}
                 />
                 <span className="admin-field-hint">
-                  Blocks new AI calls once daily spend + active reservations reach this cap.
+                  Blocks new AI calls once daily spend + active reservations
+                  reach this cap.
                 </span>
               </div>
 
               <div className="admin-field">
-                <label htmlFor="monthly-cap-input">Monthly Spend Cap (USD)</label>
+                <label htmlFor="monthly-cap-input">
+                  Monthly Spend Cap (USD)
+                </label>
                 <input
                   className="admin-input"
                   disabled={!isAdmin || saving}
@@ -431,12 +471,15 @@ export default function AdminUsagePage() {
                   value={monthlyCap}
                 />
                 <span className="admin-field-hint">
-                  Calendar-month ceiling across all visitor sessions and operations.
+                  Calendar-month ceiling across all visitor sessions and
+                  operations.
                 </span>
               </div>
 
               <div className="admin-field">
-                <label htmlFor="input-cost-input">Input Cost / 1M Tokens (USD)</label>
+                <label htmlFor="input-cost-input">
+                  Input Cost / 1M Tokens (USD)
+                </label>
                 <input
                   className="admin-input"
                   disabled={!isAdmin || saving}
@@ -449,12 +492,15 @@ export default function AdminUsagePage() {
                   value={inputCost}
                 />
                 <span className="admin-field-hint">
-                  Applied to prompt + context input tokens reported by the provider.
+                  Applied to prompt + context input tokens reported by the
+                  provider.
                 </span>
               </div>
 
               <div className="admin-field">
-                <label htmlFor="output-cost-input">Output Cost / 1M Tokens (USD)</label>
+                <label htmlFor="output-cost-input">
+                  Output Cost / 1M Tokens (USD)
+                </label>
                 <input
                   className="admin-input"
                   disabled={!isAdmin || saving}
@@ -467,7 +513,8 @@ export default function AdminUsagePage() {
                   value={outputCost}
                 />
                 <span className="admin-field-hint">
-                  Applied to generated response tokens and worst-case pre-call reservations.
+                  Applied to generated response tokens and worst-case pre-call
+                  reservations.
                 </span>
               </div>
 
@@ -478,15 +525,68 @@ export default function AdminUsagePage() {
                     : 'Read-only view. Only administrators can modify spending caps or token pricing.'}
                 </span>
                 {isAdmin && (
-                  <button className="admin-btn primary" disabled={saving} type="submit">
+                  <Button
+                    disabled={saving}
+                    loading={saving}
+                    type="submit"
+                    variant="primary"
+                  >
                     {saving ? 'Saving…' : 'Save Thresholds & Pricing'}
-                  </button>
+                  </Button>
                 )}
               </div>
             </form>
           </section>
         </>
       )}
+
+      <ConfirmDialog
+        busy={saving}
+        cancelLabel="Cancel"
+        confirmLabel={
+          pendingPauseNext ? 'Enable Emergency Pause' : 'Resume AI Responses'
+        }
+        consequence={
+          pendingPauseNext
+            ? 'All new visitor AI provider calls will be blocked immediately while existing conversations and handoffs remain accessible.'
+            : 'New visitor requests will immediately resume calling the configured AI provider.'
+        }
+        description={
+          pendingPauseNext
+            ? 'Enable Emergency AI Pause?'
+            : 'Resume live AI responses?'
+        }
+        onCancel={() => setPendingPauseNext(null)}
+        onConfirm={() => {
+          if (pendingPauseNext !== null) {
+            void executeTogglePause(pendingPauseNext);
+          }
+        }}
+        open={pendingPauseNext !== null}
+        title={
+          pendingPauseNext ? 'Emergency Pause AI' : 'Resume AI Responses'
+        }
+        tone={pendingPauseNext ? 'danger' : 'primary'}
+      />
+
+      <ConfirmDialog
+        busy={saving}
+        cancelLabel="Cancel"
+        confirmLabel="Save $0.00 cap"
+        consequence="A $0.00 spending cap immediately blocks all new AI provider calls until the cap is raised."
+        description="You are saving a $0.00 spending cap. Continue?"
+        onCancel={() => setPendingZeroCapPayload(null)}
+        onConfirm={() => {
+          if (pendingZeroCapPayload) {
+            const payload = pendingZeroCapPayload;
+            setPendingZeroCapPayload(null);
+            void submitSettingsPayload(payload);
+          }
+        }}
+        open={pendingZeroCapPayload !== null}
+        title="Confirm zero spending cap"
+        tone="danger"
+      />
     </div>
   );
 }

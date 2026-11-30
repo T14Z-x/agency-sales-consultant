@@ -5,6 +5,14 @@ import { useParams, useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 
 import {
+  AlertBanner,
+  Badge,
+  Button,
+  ConfirmDialog,
+  EmptyState,
+  PageHeader,
+} from '../../../../components/ui';
+import {
   AdminApiError,
   AdminAttachmentDetail,
   AdminConversationDetail,
@@ -26,6 +34,7 @@ export default function AdminConversationDetailPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [lightbox, setLightbox] = useState<AdminAttachmentDetail | null>(null);
 
   useEffect(() => {
@@ -80,21 +89,15 @@ export default function AdminConversationDetailPage() {
     };
   }, [lightbox]);
 
-  async function handleDelete() {
+  async function executeDelete() {
     if (deleting || me?.role !== 'admin') return;
-    if (
-      !window.confirm(
-        'Delete this conversation and all its uploaded images permanently?',
-      )
-    ) {
-      return;
-    }
     setDeleting(true);
     setError(null);
     try {
       await adminFetch(`/api/admin/conversations/${conversationId}`, {
         method: 'DELETE',
       });
+      setConfirmDeleteOpen(false);
       router.replace('/admin/conversations');
     } catch (err) {
       if (err instanceof AdminApiError && err.status === 401) {
@@ -108,13 +111,16 @@ export default function AdminConversationDetailPage() {
         err instanceof Error ? err.message : 'Could not delete conversation',
       );
       setDeleting(false);
+      setConfirmDeleteOpen(false);
     }
   }
 
   if (loading) {
     return (
       <div className="admin-container">
-        <p className="admin-empty">Loading conversation…</p>
+        <p className="admin-empty" role="status">
+          Loading conversation…
+        </p>
       </div>
     );
   }
@@ -122,54 +128,58 @@ export default function AdminConversationDetailPage() {
   if (!conversation) {
     return (
       <div className="admin-container">
-        <Link className="admin-link" href="/admin/conversations">
-          ← Back to conversations
-        </Link>
-        {error && (
-          <p className="error" role="alert">
-            {error}
-          </p>
-        )}
+        <div>
+          <Link className="admin-link" href="/admin/conversations">
+            ← Back to conversations
+          </Link>
+        </div>
+        {error && <AlertBanner tone="error">{error}</AlertBanner>}
       </div>
     );
   }
 
   return (
     <div className="admin-container">
-      <header className="admin-header">
-        <div>
-          <Link className="admin-link" href="/admin/conversations">
-            ← Back to conversations
-          </Link>
-          <h1 style={{ marginTop: 8 }}>{conversation.title}</h1>
-          <p>
-            <span className="admin-mono">{conversation.id}</span> ·{' '}
-            <span className="admin-badge">{conversation.preferred_language}</span>{' '}
-            · Started {formatTimestamp(conversation.created_at)}
-          </p>
-        </div>
+      <div>
+        <Link className="admin-link" href="/admin/conversations">
+          ← Back to conversations
+        </Link>
+      </div>
 
-        {me?.role === 'admin' && (
-          <button
-            className="admin-btn danger"
-            disabled={deleting}
-            onClick={() => void handleDelete()}
-            type="button"
-          >
-            {deleting ? 'Deleting…' : 'Delete conversation'}
-          </button>
-        )}
-      </header>
+      <PageHeader
+        actions={
+          me?.role === 'admin' ? (
+            <Button
+              disabled={deleting}
+              loading={deleting}
+              onClick={() => setConfirmDeleteOpen(true)}
+              variant="danger"
+            >
+              {deleting ? 'Deleting…' : 'Delete conversation'}
+            </Button>
+          ) : undefined
+        }
+        title={conversation.title}
+      />
 
-      {error && (
-        <p className="error" role="alert">
-          {error}
-        </p>
-      )}
+      <div className="admin-meta-bar">
+        <span className="admin-mono">{conversation.id}</span>
+        <Badge tone="neutral">{conversation.preferred_language}</Badge>
+        <span>Started {formatTimestamp(conversation.created_at)}</span>
+        <span>
+          {conversation.messages.length} message
+          {conversation.messages.length === 1 ? '' : 's'}
+        </span>
+      </div>
 
-      <section className="admin-transcript">
+      {error && <AlertBanner tone="error">{error}</AlertBanner>}
+
+      <section aria-label="Conversation transcript" className="admin-transcript">
         {conversation.messages.length === 0 ? (
-          <p className="admin-empty">No messages in this conversation.</p>
+          <EmptyState
+            description="No messages have been recorded for this conversation."
+            title="No messages in this conversation."
+          />
         ) : (
           conversation.messages.map((message) => (
             <article className={`admin-msg ${message.role}`} key={message.id}>
@@ -178,7 +188,7 @@ export default function AdminConversationDetailPage() {
                   #{message.sequence_no} ·{' '}
                   {message.role === 'assistant' ? 'AI Consultant' : 'Visitor'}
                 </span>
-                <span className="admin-mono">
+                <span className="admin-timestamp">
                   {formatTimestamp(message.created_at)}
                 </span>
               </div>
@@ -189,13 +199,9 @@ export default function AdminConversationDetailPage() {
                 <div className="admin-attachment-box">
                   <button
                     aria-label={`Inspect ${message.attachment.original_filename}`}
+                    className="admin-btn"
                     onClick={() => setLightbox(message.attachment)}
-                    style={{
-                      background: 'none',
-                      border: 'none',
-                      padding: 0,
-                      cursor: 'pointer',
-                    }}
+                    style={{ padding: 0, border: 0, background: 'transparent' }}
                     type="button"
                   >
                     {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -221,6 +227,19 @@ export default function AdminConversationDetailPage() {
         )}
       </section>
 
+      <ConfirmDialog
+        busy={deleting}
+        cancelLabel="Cancel"
+        confirmLabel={deleting ? 'Deleting…' : 'Delete permanently'}
+        consequence="This permanently removes the conversation transcript and all uploaded image attachments. This action cannot be undone."
+        description={`Delete "${conversation.title}" and all its uploaded images permanently?`}
+        onCancel={() => setConfirmDeleteOpen(false)}
+        onConfirm={() => void executeDelete()}
+        open={confirmDeleteOpen}
+        title="Delete conversation"
+        tone="danger"
+      />
+
       {lightbox && (
         <div
           aria-label={lightbox.original_filename}
@@ -229,15 +248,15 @@ export default function AdminConversationDetailPage() {
           onClick={() => setLightbox(null)}
           role="dialog"
         >
-          <button
+          <Button
             aria-label="Close image preview"
-            className="admin-btn"
             onClick={() => setLightbox(null)}
+            size="sm"
             style={{ position: 'absolute', top: 16, right: 16 }}
-            type="button"
+            variant="secondary"
           >
             Close
-          </button>
+          </Button>
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             alt={lightbox.original_filename}

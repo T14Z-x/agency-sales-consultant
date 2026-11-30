@@ -304,15 +304,22 @@ describe('AdminKnowledgePage', () => {
 
     // Cancel confirmation -> no POST
     await user.click(within(draftRow!).getByRole('button', { name: 'Approve' }));
-    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }),
+    );
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(
       fetchMock.mock.calls.some(([, init]) => init?.method === 'POST'),
     ).toBe(false);
 
     // Confirm Approve -> disabled while pending, duplicate click sends no second POST
-    confirmSpy.mockReturnValue(true);
     const approveBtn = within(draftRow!).getByRole('button', { name: 'Approve' });
     await user.click(approveBtn);
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', {
+        name: 'Approve document',
+      }),
+    );
     expect(approveBtn).toBeDisabled();
     expect(within(draftRow!).getByRole('button', { name: 'Archive' })).toBeDisabled();
     await user.click(approveBtn);
@@ -338,6 +345,11 @@ describe('AdminKnowledgePage', () => {
     ).closest('tr');
     expect(approvedRow).not.toBeNull();
     await user.click(within(approvedRow!).getByRole('button', { name: 'Archive' }));
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', {
+        name: 'Archive document',
+      }),
+    );
     expect(await screen.findByRole('status')).toHaveTextContent(
       'Knowledge document archived.',
     );

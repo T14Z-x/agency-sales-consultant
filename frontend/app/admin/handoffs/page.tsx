@@ -4,7 +4,20 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { AdminApiError, HandoffItem, adminFetch, formatTimestamp } from '../lib';
+import {
+  AlertBanner,
+  Badge,
+  BadgeTone,
+  Button,
+  EmptyState,
+  PageHeader,
+} from '../../../components/ui';
+import {
+  AdminApiError,
+  HandoffItem,
+  adminFetch,
+  formatTimestamp,
+} from '../lib';
 
 const REASON_LABELS: Record<string, string> = {
   human_requested: 'Human Requested',
@@ -12,6 +25,13 @@ const REASON_LABELS: Record<string, string> = {
   discovery_required: 'Discovery Scoping',
   other: 'Other',
 };
+
+function handoffStatusTone(status: string): BadgeTone {
+  if (status === 'open') return 'warning';
+  if (status === 'in_progress') return 'info';
+  if (status === 'resolved') return 'success';
+  return 'neutral';
+}
 
 export default function AdminHandoffsPage() {
   const router = useRouter();
@@ -91,154 +111,172 @@ export default function AdminHandoffsPage() {
     }
   }
 
+  const openCount = handoffs.filter((item) => item.status === 'open').length;
+
   return (
     <div className="admin-container">
-      <header className="admin-header">
-        <div>
-          <h1>Human Handoff Queue</h1>
-          <p>
-            Prospect requests for a human, quotes/retainers, and CRM/ERP/AI
-            discovery scoping.
-          </p>
-        </div>
-      </header>
+      <PageHeader
+        actions={
+          <Badge dot tone={openCount > 0 ? 'warning' : 'success'}>
+            {openCount} open follow-up{openCount === 1 ? '' : 's'}
+          </Badge>
+        }
+        description="Prospect requests for a human, quotes/retainers, and CRM/ERP/AI discovery scoping."
+        title="Human Handoff Queue"
+      />
 
-      <div className="admin-filters">
-        <select
-          aria-label="Filter by status"
-          className="admin-select"
-          onChange={(e) => setFilterStatus(e.target.value)}
-          value={filterStatus}
-        >
-          <option value="">All statuses</option>
-          <option value="open">Open</option>
-          <option value="in_progress">In progress</option>
-          <option value="resolved">Resolved</option>
-        </select>
+      <div className="admin-filter-card">
+        <div className="admin-filters">
+          <label className="sr-only" htmlFor="handoffs-status-filter">
+            Filter by status
+          </label>
+          <select
+            aria-label="Filter by status"
+            className="admin-select"
+            id="handoffs-status-filter"
+            onChange={(e) => setFilterStatus(e.target.value)}
+            value={filterStatus}
+          >
+            <option value="">All statuses</option>
+            <option value="open">Open</option>
+            <option value="in_progress">In progress</option>
+            <option value="resolved">Resolved</option>
+          </select>
+        </div>
       </div>
 
-      {error && (
-        <p className="error" role="alert">
-          {error}
-        </p>
-      )}
-      {notice && (
-        <div className="admin-banner success" role="status">
-          <span>{notice}</span>
-        </div>
-      )}
+      {error && <AlertBanner tone="error">{error}</AlertBanner>}
+      {notice && <AlertBanner tone="success">{notice}</AlertBanner>}
 
       <div className="admin-table-wrap">
         {loading ? (
-          <p className="admin-empty">Loading handoffs…</p>
+          <p className="admin-empty" role="status">
+            Loading handoffs…
+          </p>
         ) : handoffs.length === 0 ? (
-          <p className="admin-empty">No handoff requests yet.</p>
+          <div className="admin-table-empty">
+            <EmptyState
+              description="When a prospect requests human follow-up or discovery scoping, it will appear here."
+              title="No handoff requests yet."
+            />
+          </div>
         ) : (
-          <table className="admin-table">
-            <thead>
-              <tr>
-                <th>Reason &amp; Links</th>
-                <th>Contact</th>
-                <th>Status</th>
-                <th>Resolution Note &amp; Actions</th>
-                <th>Created</th>
-              </tr>
-            </thead>
-            <tbody>
-              {handoffs.map((item) => (
-                <tr key={item.id}>
-                  <td>
-                    <span className="admin-badge accent">
-                      {REASON_LABELS[item.reason] ?? item.reason}
-                    </span>
-                    <div style={{ display: 'flex', gap: 10, marginTop: 8 }}>
-                      <Link
-                        className="admin-link"
-                        href={`/admin/conversations/${item.conversation_id}`}
+          <div className="admin-table-scroll">
+            <table className="admin-table">
+              <thead>
+                <tr>
+                  <th>Reason &amp; Links</th>
+                  <th>Contact</th>
+                  <th>Status</th>
+                  <th>Resolution Note &amp; Actions</th>
+                  <th>Created</th>
+                </tr>
+              </thead>
+              <tbody>
+                {handoffs.map((item) => (
+                  <tr
+                    className={
+                      item.status === 'open' ? 'admin-row-highlight' : undefined
+                    }
+                    key={item.id}
+                  >
+                    <td>
+                      <Badge tone="info">
+                        {REASON_LABELS[item.reason] ?? item.reason}
+                      </Badge>
+                      <div
+                        className="admin-actions-row"
+                        style={{ marginTop: 'var(--space-2)' }}
                       >
-                        Chat
-                      </Link>
-                      {item.lead_id && (
                         <Link
                           className="admin-link"
-                          href={`/admin/leads/${item.lead_id}`}
+                          href={`/admin/conversations/${item.conversation_id}`}
                         >
-                          Lead Profile
+                          Chat
                         </Link>
-                      )}
-                    </div>
-                    {item.notes && (
-                      <div
-                        style={{
-                          color: 'var(--ad-muted)',
-                          fontSize: '0.8rem',
-                          marginTop: 5,
-                        }}
-                      >
-                        {item.notes}
+                        {item.lead_id && (
+                          <Link
+                            className="admin-link"
+                            href={`/admin/leads/${item.lead_id}`}
+                          >
+                            Lead Profile
+                          </Link>
+                        )}
                       </div>
-                    )}
-                  </td>
-                  <td>
-                    <div>{item.contact_name ?? 'No name yet'}</div>
-                    <div className="admin-mono">
-                      {item.contact_email || item.contact_phone || 'No contact shared'}
-                    </div>
-                    {item.contact_email && item.contact_phone && (
-                      <div className="admin-mono">{item.contact_phone}</div>
-                    )}
-                  </td>
-                  <td>
-                    <span className="admin-status-dot">{item.status}</span>
-                  </td>
-                  <td>
-                    <input
-                      aria-label={`Resolution note for ${item.contact_name ?? item.conversation_id}`}
-                      className="admin-input"
-                      disabled={updatingId === item.id}
-                      maxLength={2000}
-                      onChange={(e) =>
-                        setNoteEdits((prev) => ({
-                          ...prev,
-                          [item.id]: e.target.value,
-                        }))
-                      }
-                      placeholder="Add resolution note…"
-                      style={{ marginBottom: 8, width: '100%' }}
-                      value={noteEdits[item.id] ?? item.resolution_note ?? ''}
-                    />
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                      {item.status !== 'in_progress' && (
-                        <button
-                          className="admin-btn"
+                      {item.notes && (
+                        <div className="admin-field-hint">{item.notes}</div>
+                      )}
+                    </td>
+                    <td>
+                      <div>{item.contact_name ?? 'No name yet'}</div>
+                      <div className="admin-mono">
+                        {item.contact_email ||
+                          item.contact_phone ||
+                          'No contact shared'}
+                      </div>
+                      {item.contact_email && item.contact_phone && (
+                        <div className="admin-mono">{item.contact_phone}</div>
+                      )}
+                    </td>
+                    <td>
+                      <Badge dot tone={handoffStatusTone(item.status)}>
+                        {item.status}
+                      </Badge>
+                    </td>
+                    <td>
+                      <div className="admin-stack-sm">
+                        <input
+                          aria-label={`Resolution note for ${item.contact_name ?? item.conversation_id}`}
+                          className="admin-input"
                           disabled={updatingId === item.id}
-                          onClick={() =>
-                            void updateStatus(item.id, 'in_progress')
+                          maxLength={2000}
+                          onChange={(e) =>
+                            setNoteEdits((prev) => ({
+                              ...prev,
+                              [item.id]: e.target.value,
+                            }))
                           }
-                          type="button"
-                        >
-                          In Progress
-                        </button>
-                      )}
-                      {item.status !== 'resolved' && (
-                        <button
-                          className="admin-btn primary"
-                          disabled={updatingId === item.id}
-                          onClick={() => void updateStatus(item.id, 'resolved')}
-                          type="button"
-                        >
-                          Mark Resolved
-                        </button>
-                      )}
-                    </div>
-                  </td>
-                  <td className="admin-mono">
-                    {formatTimestamp(item.created_at)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                          placeholder="Add resolution note…"
+                          value={
+                            noteEdits[item.id] ?? item.resolution_note ?? ''
+                          }
+                        />
+                        <div className="admin-actions-row">
+                          {item.status !== 'in_progress' && (
+                            <Button
+                              disabled={updatingId === item.id}
+                              onClick={() =>
+                                void updateStatus(item.id, 'in_progress')
+                              }
+                              size="sm"
+                              variant="secondary"
+                            >
+                              In Progress
+                            </Button>
+                          )}
+                          {item.status !== 'resolved' && (
+                            <Button
+                              disabled={updatingId === item.id}
+                              onClick={() =>
+                                void updateStatus(item.id, 'resolved')
+                              }
+                              size="sm"
+                              variant="primary"
+                            >
+                              Mark Resolved
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    </td>
+                    <td className="admin-timestamp">
+                      {formatTimestamp(item.created_at)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
     </div>

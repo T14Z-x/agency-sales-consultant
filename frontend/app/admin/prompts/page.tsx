@@ -1,6 +1,16 @@
 'use client';
 
 import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+
+import {
+  AlertBanner,
+  Badge,
+  BadgeTone,
+  Button,
+  ConfirmDialog,
+  EmptyState,
+  PageHeader,
+} from '../../../components/ui';
 import {
   AdminApiError,
   AdminUser,
@@ -19,12 +29,18 @@ const MAX_TONE = 8000;
 const MAX_LANG = 2000;
 const MAX_NOTE = 500;
 
-function statusBadgeClass(status: PromptVersionItem['status']): string {
-  if (status === 'published') return 'admin-badge success';
-  if (status === 'approved') return 'admin-badge accent';
-  if (status === 'draft') return 'admin-badge warning';
-  return 'admin-badge';
+function statusBadgeTone(status: PromptVersionItem['status']): BadgeTone {
+  if (status === 'published') return 'success';
+  if (status === 'approved') return 'info';
+  if (status === 'draft') return 'warning';
+  return 'neutral';
 }
+
+type PromptConfirmAction =
+  | { kind: 'live_test' }
+  | { kind: 'approve'; version: PromptVersionItem }
+  | { kind: 'publish'; version: PromptVersionItem }
+  | { kind: 'rollback'; version: PromptVersionItem };
 
 export default function AdminPromptsPage() {
   const [overview, setOverview] = useState<PromptOverviewResponse | null>(null);
@@ -49,14 +65,18 @@ export default function AdminPromptsPage() {
   const [changeNote, setChangeNote] = useState('');
 
   // Preview / Validation / Test state
-  const [validationResult, setValidationResult] = useState<PromptValidateResponse | null>(null);
+  const [validationResult, setValidationResult] =
+    useState<PromptValidateResponse | null>(null);
   const [previewLang, setPreviewLang] = useState<'auto' | 'en' | 'bn'>('auto');
   const [previewHasImage, setPreviewHasImage] = useState(false);
   const [previewContext, setPreviewContext] = useState(
     'Approved agency services: Business Website, E-commerce Website.',
   );
-  const [previewResult, setPreviewResult] = useState<PromptPreviewResponse | null>(null);
+  const [previewResult, setPreviewResult] =
+    useState<PromptPreviewResponse | null>(null);
   const [testResult, setTestResult] = useState<PromptTestResponse | null>(null);
+  const [pendingConfirm, setPendingConfirm] =
+    useState<PromptConfirmAction | null>(null);
 
   const populateForm = useCallback((item: PromptVersionItem) => {
     setStyleKey(item.style_key);
@@ -92,14 +112,17 @@ export default function AdminPromptsPage() {
           ov.active_version_id ??
           ov.versions[0]?.id ??
           null;
-        const found = ov.versions.find((v) => v.id === targetId) ?? ov.versions[0] ?? null;
+        const found =
+          ov.versions.find((v) => v.id === targetId) ?? ov.versions[0] ?? null;
         if (found && (options?.forceSelect || !creatingNew)) {
           setSelectedId(found.id);
           populateForm(found);
         }
       } catch (err) {
         setError(
-          err instanceof AdminApiError ? err.message : 'Failed to load prompt settings.',
+          err instanceof AdminApiError
+            ? err.message
+            : 'Failed to load prompt settings.',
         );
       } finally {
         setLoading(false);
@@ -133,7 +156,9 @@ export default function AdminPromptsPage() {
 
   const activeVersion = useMemo(() => {
     if (!overview?.active_version_id) return null;
-    return overview.versions.find((v) => v.id === overview.active_version_id) ?? null;
+    return (
+      overview.versions.find((v) => v.id === overview.active_version_id) ?? null
+    );
   }, [overview]);
 
   function handleSelectVersion(item: PromptVersionItem) {
@@ -249,7 +274,9 @@ export default function AdminPromptsPage() {
       if (err instanceof AdminApiError && err.status === 409) {
         setError(`Lifecycle conflict: ${err.message}`);
       } else {
-        setError(err instanceof AdminApiError ? err.message : 'Failed to save draft.');
+        setError(
+          err instanceof AdminApiError ? err.message : 'Failed to save draft.',
+        );
       }
     } finally {
       setBusy(false);
@@ -274,7 +301,11 @@ export default function AdminPromptsPage() {
       );
       await loadAll(selectedVersion.id);
     } catch (err) {
-      setError(err instanceof AdminApiError ? err.message : 'Validation request failed.');
+      setError(
+        err instanceof AdminApiError
+          ? err.message
+          : 'Validation request failed.',
+      );
     } finally {
       setBusy(false);
     }
@@ -298,22 +329,16 @@ export default function AdminPromptsPage() {
       );
       setPreviewResult(res);
     } catch (err) {
-      setError(err instanceof AdminApiError ? err.message : 'Preview request failed.');
+      setError(
+        err instanceof AdminApiError ? err.message : 'Preview request failed.',
+      );
     } finally {
       setBusy(false);
     }
   }
 
-  async function handleRunTests(runLive: boolean) {
+  async function executeRunTests(runLive: boolean) {
     if (!isAdmin || !selectedVersion || busy) return;
-    if (
-      runLive &&
-      !window.confirm(
-        'Run an optional live Gemini smoke test? This will make one provider call subject to AI spending controls.',
-      )
-    ) {
-      return;
-    }
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -333,27 +358,22 @@ export default function AdminPromptsPage() {
       );
       await loadAll(selectedVersion.id);
     } catch (err) {
-      setError(err instanceof AdminApiError ? err.message : 'Test execution failed.');
+      setError(
+        err instanceof AdminApiError ? err.message : 'Test execution failed.',
+      );
     } finally {
       setBusy(false);
     }
   }
 
-  async function handleApprove() {
-    if (!isAdmin || !selectedVersion || busy) return;
-    if (
-      !window.confirm(
-        `Approve ${selectedVersion.style_key} v${selectedVersion.version} (${selectedVersion.title})?`,
-      )
-    ) {
-      return;
-    }
+  async function executeApprove(target: PromptVersionItem) {
+    if (!isAdmin || busy) return;
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
       const updated = await adminFetch<PromptVersionItem>(
-        `/api/admin/prompts/versions/${encodeURIComponent(selectedVersion.id)}/approve`,
+        `/api/admin/prompts/versions/${encodeURIComponent(target.id)}/approve`,
         { method: 'POST' },
       );
       setNotice(
@@ -373,21 +393,14 @@ export default function AdminPromptsPage() {
     }
   }
 
-  async function handlePublish() {
-    if (!isAdmin || !selectedVersion || busy) return;
-    if (
-      !window.confirm(
-        `Publish ${selectedVersion.style_key} v${selectedVersion.version} to live visitor conversations immediately?`,
-      )
-    ) {
-      return;
-    }
+  async function executePublish(target: PromptVersionItem) {
+    if (!isAdmin || busy) return;
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
       const updated = await adminFetch<PromptVersionItem>(
-        `/api/admin/prompts/versions/${encodeURIComponent(selectedVersion.id)}/publish`,
+        `/api/admin/prompts/versions/${encodeURIComponent(target.id)}/publish`,
         { method: 'POST' },
       );
       setNotice(
@@ -402,21 +415,14 @@ export default function AdminPromptsPage() {
             ? err.message
             : 'Publishing failed.',
       );
-      await loadAll(selectedVersion.id, { preserveError: true });
+      await loadAll(target.id, { preserveError: true });
     } finally {
       setBusy(false);
     }
   }
 
-  async function handleRollback(target: PromptVersionItem) {
+  async function executeRollback(target: PromptVersionItem) {
     if (!isAdmin || busy) return;
-    if (
-      !window.confirm(
-        `Roll back live prompt to ${target.style_key} v${target.version} (${target.title})?`,
-      )
-    ) {
-      return;
-    }
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -444,88 +450,97 @@ export default function AdminPromptsPage() {
     }
   }
 
+  function handleConfirmDialog() {
+    if (!pendingConfirm) return;
+    const action = pendingConfirm;
+    setPendingConfirm(null);
+    if (action.kind === 'live_test') {
+      void executeRunTests(true);
+    } else if (action.kind === 'approve') {
+      void executeApprove(action.version);
+    } else if (action.kind === 'publish') {
+      void executePublish(action.version);
+    } else if (action.kind === 'rollback') {
+      void executeRollback(action.version);
+    }
+  }
+
   const canEditFields =
     isAdmin && (creatingNew || selectedVersion?.status === 'draft');
 
   return (
     <div className="admin-container">
-      <header className="admin-header">
-        <div>
-          <h1>Prompts &amp; Tone Manager</h1>
-          <p>
-            Manage consultative voice and language instructions through Draft → Validate → Test → Approve → Publish.
-          </p>
-        </div>
-        <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-          {!isAdmin && me && <span className="admin-badge">Read-Only (Operator)</span>}
-          <button
-            className="admin-btn"
-            disabled={loading || busy}
-            onClick={() => void loadAll()}
-            type="button"
-          >
-            Refresh
-          </button>
-          {isAdmin && (
-            <button
-              className="admin-btn primary"
+      <PageHeader
+        actions={
+          <div className="admin-actions-row">
+            {!isAdmin && me && <Badge tone="neutral">Read-Only (Operator)</Badge>}
+            <Button
               disabled={loading || busy}
-              onClick={handleStartNewDraft}
-              type="button"
+              onClick={() => void loadAll()}
+              variant="secondary"
             >
-              + New Draft
-            </button>
-          )}
-        </div>
-      </header>
+              Refresh
+            </Button>
+            {isAdmin && (
+              <Button
+                disabled={loading || busy}
+                onClick={handleStartNewDraft}
+                variant="primary"
+              >
+                + New Draft
+              </Button>
+            )}
+          </div>
+        }
+        description="Manage consultative voice and language instructions through Draft → Validate → Test → Approve → Publish."
+        title="Prompts & Tone Manager"
+      />
 
-      {error && (
-        <div className="admin-banner error" role="alert">
-          <span>{error}</span>
-        </div>
-      )}
-      {notice && (
-        <div className="admin-banner success" role="status">
-          <span>{notice}</span>
-        </div>
-      )}
+      {error && <AlertBanner tone="error">{error}</AlertBanner>}
+      {notice && <AlertBanner tone="success">{notice}</AlertBanner>}
 
       {loading || !overview ? (
         <div className="admin-card">
-          <p className="admin-empty">Loading prompt configurations…</p>
+          <p className="admin-empty" role="status">
+            Loading prompt configurations…
+          </p>
         </div>
       ) : (
         <>
           {overview.fallback_active ? (
-            <div className="admin-banner warning" role="status">
-              <div>
-                <strong>File-Based Fallback Active:</strong>{' '}
-                {overview.fallback_reason ??
-                  'Using file-based prompt preset fallback.'}{' '}
-                Runtime preset: <code>{overview.active_style_key}</code>.
-              </div>
-            </div>
+            <AlertBanner
+              role="status"
+              title="File-Based Fallback Active:"
+              tone="warning"
+            >
+              {overview.fallback_reason ??
+                'Using file-based prompt preset fallback.'}{' '}
+              Runtime preset: <code>{overview.active_style_key}</code>.
+            </AlertBanner>
           ) : (
-            <div className="admin-banner info" role="status">
-              <div>
-                <strong>Database Prompt Active:</strong>{' '}
-                <code>{overview.active_style_key}</code>{' '}
-                {activeVersion ? `v${activeVersion.version} (${activeVersion.title})` : ''}
-                {activeVersion?.published_at
-                  ? ` · Published ${formatTimestamp(activeVersion.published_at)}`
-                  : ''}
-              </div>
-            </div>
+            <AlertBanner
+              role="status"
+              title="Database Prompt Active:"
+              tone="info"
+            >
+              <code>{overview.active_style_key}</code>{' '}
+              {activeVersion
+                ? `v${activeVersion.version} (${activeVersion.title})`
+                : ''}
+              {activeVersion?.published_at
+                ? ` · Published ${formatTimestamp(activeVersion.published_at)}`
+                : ''}
+            </AlertBanner>
           )}
 
           {/* Overview KPIs */}
-          <section className="admin-kpi-grid">
-            <div className="admin-card">
+          <section aria-label="Prompt overview" className="admin-kpi-grid">
+            <div className="admin-card admin-kpi-card">
               <div className="admin-kpi-top">
                 <span>Active Style</span>
-                <span className="admin-pill-tag">
+                <Badge tone={overview.fallback_active ? 'warning' : 'success'}>
                   {overview.fallback_active ? 'Fallback' : 'DB Live'}
-                </span>
+                </Badge>
               </div>
               <div className="admin-kpi-value">{overview.active_style_key}</div>
               <div className="admin-kpi-sub">
@@ -535,38 +550,51 @@ export default function AdminPromptsPage() {
               </div>
             </div>
 
-            <div className="admin-card">
+            <div className="admin-card admin-kpi-card">
               <div className="admin-kpi-top">
                 <span>Prompt Versions</span>
-                <span className="admin-pill-tag">{styleKeys.length} styles</span>
+                <Badge tone="neutral">{styleKeys.length} styles</Badge>
               </div>
               <div className="admin-kpi-value">{overview.versions.length}</div>
               <div className="admin-kpi-sub">
-                {overview.versions.filter((v) => v.status === 'draft').length} draft ·{' '}
-                {overview.versions.filter((v) => v.status === 'approved').length} approved
+                {overview.versions.filter((v) => v.status === 'draft').length}{' '}
+                draft ·{' '}
+                {
+                  overview.versions.filter((v) => v.status === 'approved')
+                    .length
+                }{' '}
+                approved
               </div>
             </div>
 
-            <div className="admin-card">
+            <div className="admin-card admin-kpi-card">
               <div className="admin-kpi-top">
                 <span>Last Published</span>
               </div>
-              <div className="admin-kpi-value" style={{ fontSize: '1.05rem', marginTop: 14 }}>
+              <div
+                className="admin-kpi-value"
+                style={{ fontSize: '1.05rem', marginTop: 8 }}
+              >
                 {activeVersion?.published_at
                   ? formatTimestamp(activeVersion.published_at)
                   : 'Not published'}
               </div>
               <div className="admin-kpi-sub">
-                {activeVersion?.published_by ? `By ${activeVersion.published_by}` : 'Baseline preset'}
+                {activeVersion?.published_by
+                  ? `By ${activeVersion.published_by}`
+                  : 'Baseline preset'}
               </div>
             </div>
 
-            <div className="admin-card">
+            <div className="admin-card admin-kpi-card">
               <div className="admin-kpi-top">
                 <span>Core Guardrails</span>
-                <span className="admin-badge success">Locked</span>
+                <Badge tone="success">Locked</Badge>
               </div>
-              <div className="admin-kpi-value" style={{ fontSize: '1.15rem', marginTop: 14 }}>
+              <div
+                className="admin-kpi-value"
+                style={{ fontSize: '1.15rem', marginTop: 8 }}
+              >
                 Backend Enforced
               </div>
               <div className="admin-kpi-sub">
@@ -580,36 +608,30 @@ export default function AdminPromptsPage() {
             <div className="admin-card-head">
               <div>
                 <h2>Protected Core System Rules (Read-Only)</h2>
-                <p className="admin-muted" style={{ marginTop: 4 }}>
-                  Always appended by the backend after editable tone and language instructions. Cannot be edited or disabled here.
+                <p className="admin-card-sub">
+                  Always appended by the backend after editable tone and
+                  language instructions. Cannot be edited or disabled here.
                 </p>
               </div>
-              <span className="admin-badge success">Non-Overridable</span>
+              <Badge tone="success">Non-Overridable</Badge>
             </div>
-            <pre
-              className="admin-mono"
-              style={{
-                margin: 0,
-                padding: 14,
-                borderRadius: 12,
-                border: '1px solid var(--ad-border)',
-                background: 'var(--ad-bg)',
-                whiteSpace: 'pre-wrap',
-                lineHeight: 1.5,
-              }}
-            >
+            <pre className="admin-code-pre">
               {overview.protected_core_rules.trim()}
             </pre>
           </section>
 
           {/* Version History & Rollback */}
-          <section className="admin-card">
-            <div className="admin-card-head">
+          <section className="admin-table-wrap">
+            <div className="admin-table-head">
               <h2>Version History &amp; Rollback</h2>
               <div className="admin-filters">
+                <label className="sr-only" htmlFor="prompt-style-filter">
+                  Filter prompt style
+                </label>
                 <select
                   aria-label="Filter prompt style"
                   className="admin-select"
+                  id="prompt-style-filter"
                   onChange={(e) => setStyleFilter(e.target.value)}
                   value={styleFilter}
                 >
@@ -624,9 +646,14 @@ export default function AdminPromptsPage() {
             </div>
 
             {filteredVersions.length === 0 ? (
-              <p className="admin-empty">No prompt versions found.</p>
+              <div className="admin-table-empty">
+                <EmptyState
+                  description="Create a new prompt draft or clear the style filter."
+                  title="No prompt versions found."
+                />
+              </div>
             ) : (
-              <div className="admin-table-wrap">
+              <div className="admin-table-scroll">
                 <table className="admin-table">
                   <thead>
                     <tr>
@@ -654,79 +681,88 @@ export default function AdminPromptsPage() {
                           key={v.id}
                           style={
                             selectedVersion?.id === v.id
-                              ? { background: 'var(--ad-accent-soft)' }
+                              ? { background: 'var(--brand-soft)' }
                               : undefined
                           }
                         >
                           <td>
-                            <strong>v{v.version}</strong>
-                            {isActive && (
-                              <div style={{ marginTop: 4 }}>
-                                <span className="admin-badge success">Active</span>
-                              </div>
-                            )}
+                            <div className="admin-actions-row">
+                              <strong>v{v.version}</strong>
+                              {isActive && <Badge tone="success">Active</Badge>}
+                            </div>
                           </td>
                           <td>
-                            <code>{v.style_key}</code>
+                            <code className="admin-mono">{v.style_key}</code>
                           </td>
                           <td>
                             <strong>{v.title}</strong>
                             {v.change_note && (
-                              <div className="admin-muted" style={{ fontSize: '0.78rem' }}>
+                              <div className="admin-field-hint">
                                 {v.change_note}
                               </div>
                             )}
                           </td>
                           <td>
-                            <span className={statusBadgeClass(v.status)}>{v.status}</span>
+                            <Badge dot tone={statusBadgeTone(v.status)}>
+                              {v.status}
+                            </Badge>
                           </td>
                           <td>
-                            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                              <span
-                                className={`admin-badge ${
+                            <div className="admin-actions-row">
+                              <Badge
+                                tone={
                                   v.validation_passed ? 'success' : 'warning'
-                                }`}
+                                }
                               >
                                 {v.validation_passed ? 'Valid' : 'Unvalidated'}
-                              </span>
-                              <span
-                                className={`admin-badge ${
-                                  v.test_passed ? 'success' : 'warning'
-                                }`}
+                              </Badge>
+                              <Badge
+                                tone={v.test_passed ? 'success' : 'warning'}
                               >
                                 {v.test_passed ? 'Tested' : 'Untested'}
-                              </span>
+                              </Badge>
                             </div>
                           </td>
                           <td>
-                            <div style={{ fontSize: '0.8rem' }}>
+                            <div className="admin-timestamp">
                               {v.published_at
                                 ? `Pub: ${formatTimestamp(v.published_at)}`
                                 : `Created: ${formatTimestamp(v.created_at)}`}
                             </div>
-                            <div className="admin-muted" style={{ fontSize: '0.75rem' }}>
+                            <div className="admin-field-hint">
                               {v.published_by ?? v.created_by ?? 'system seed'}
                             </div>
                           </td>
                           <td>
-                            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                              <button
-                                className="admin-btn"
+                            <div className="admin-actions-row">
+                              <Button
                                 disabled={busy}
                                 onClick={() => handleSelectVersion(v)}
-                                type="button"
+                                size="sm"
+                                variant={
+                                  selectedVersion?.id === v.id
+                                    ? 'primary'
+                                    : 'secondary'
+                                }
                               >
-                                {selectedVersion?.id === v.id ? 'Selected' : 'Inspect'}
-                              </button>
+                                {selectedVersion?.id === v.id
+                                  ? 'Selected'
+                                  : 'Inspect'}
+                              </Button>
                               {rollbackEligible && (
-                                <button
-                                  className="admin-btn danger"
+                                <Button
                                   disabled={busy}
-                                  onClick={() => void handleRollback(v)}
-                                  type="button"
+                                  onClick={() =>
+                                    setPendingConfirm({
+                                      kind: 'rollback',
+                                      version: v,
+                                    })
+                                  }
+                                  size="sm"
+                                  variant="danger"
                                 >
                                   Rollback
-                                </button>
+                                </Button>
                               )}
                             </div>
                           </td>
@@ -750,7 +786,7 @@ export default function AdminPromptsPage() {
                       ? `Editing ${selectedVersion.style_key} v${selectedVersion.version}`
                       : 'Prompt Details'}
                 </h2>
-                <p className="admin-muted" style={{ marginTop: 4 }}>
+                <p className="admin-card-sub">
                   {creatingNew
                     ? 'New drafts start unvalidated and untested until verified.'
                     : selectedVersion?.status === 'draft'
@@ -759,13 +795,16 @@ export default function AdminPromptsPage() {
                 </p>
               </div>
               {selectedVersion && !creatingNew && (
-                <span className={statusBadgeClass(selectedVersion.status)}>
+                <Badge dot tone={statusBadgeTone(selectedVersion.status)}>
                   {selectedVersion.status}
-                </span>
+                </Badge>
               )}
             </div>
 
-            <form className="admin-form-grid" onSubmit={(e) => void handleSaveDraft(e)}>
+            <form
+              className="admin-form-grid"
+              onSubmit={(e) => void handleSaveDraft(e)}
+            >
               <div className="admin-field">
                 <label htmlFor="prompt-style-key">Style Key</label>
                 <input
@@ -814,10 +853,11 @@ export default function AdminPromptsPage() {
 
               <div className="admin-field" style={{ gridColumn: '1 / -1' }}>
                 <label htmlFor="prompt-tone">
-                  Consultant Tone &amp; Behavioral Instruction ({toneInstruction.length}/{MAX_TONE})
+                  Consultant Tone &amp; Behavioral Instruction (
+                  {toneInstruction.length}/{MAX_TONE})
                 </label>
                 <textarea
-                  className="admin-input"
+                  className="admin-textarea is-mono"
                   disabled={!canEditFields || busy}
                   id="prompt-tone"
                   maxLength={MAX_TONE}
@@ -833,7 +873,7 @@ export default function AdminPromptsPage() {
                   Language Instruction: Auto ({languageAuto.length}/{MAX_LANG})
                 </label>
                 <textarea
-                  className="admin-input"
+                  className="admin-textarea"
                   disabled={!canEditFields || busy}
                   id="prompt-lang-auto"
                   maxLength={MAX_LANG}
@@ -849,7 +889,7 @@ export default function AdminPromptsPage() {
                   Language Instruction: EN ({languageEn.length}/{MAX_LANG})
                 </label>
                 <textarea
-                  className="admin-input"
+                  className="admin-textarea"
                   disabled={!canEditFields || busy}
                   id="prompt-lang-en"
                   maxLength={MAX_LANG}
@@ -865,7 +905,7 @@ export default function AdminPromptsPage() {
                   Language Instruction: BN ({languageBn.length}/{MAX_LANG})
                 </label>
                 <textarea
-                  className="admin-input"
+                  className="admin-textarea"
                   disabled={!canEditFields || busy}
                   id="prompt-lang-bn"
                   maxLength={MAX_LANG}
@@ -893,63 +933,77 @@ export default function AdminPromptsPage() {
 
               {isAdmin && (
                 <div className="admin-form-actions">
-                  <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                  <div className="admin-actions-row">
                     {canEditFields && (
-                      <button className="admin-btn primary" disabled={busy} type="submit">
+                      <Button
+                        disabled={busy}
+                        loading={busy}
+                        type="submit"
+                        variant="primary"
+                      >
                         {busy
                           ? 'Processing…'
                           : creatingNew
                             ? 'Create Draft'
                             : 'Save Draft Changes'}
-                      </button>
+                      </Button>
                     )}
                     {!creatingNew && selectedVersion && (
                       <>
-                        <button
-                          className="admin-btn"
+                        <Button
                           disabled={busy}
                           onClick={() => void handleValidate()}
-                          type="button"
+                          variant="secondary"
                         >
                           1. Validate
-                        </button>
-                        <button
-                          className="admin-btn"
+                        </Button>
+                        <Button
                           disabled={busy}
-                          onClick={() => void handleRunTests(false)}
-                          type="button"
+                          onClick={() => void executeRunTests(false)}
+                          variant="secondary"
                         >
                           2. Run Offline Tests
-                        </button>
-                        <button
-                          className="admin-btn"
+                        </Button>
+                        <Button
                           disabled={busy}
-                          onClick={() => void handleRunTests(true)}
-                          type="button"
+                          onClick={() =>
+                            setPendingConfirm({ kind: 'live_test' })
+                          }
+                          variant="secondary"
                         >
                           Optional: Live Gemini Test
-                        </button>
-                        <button
-                          className="admin-btn primary"
+                        </Button>
+                        <Button
                           disabled={
                             busy ||
                             selectedVersion.status !== 'draft' ||
                             !selectedVersion.validation_passed ||
                             !selectedVersion.test_passed
                           }
-                          onClick={() => void handleApprove()}
-                          type="button"
+                          onClick={() =>
+                            setPendingConfirm({
+                              kind: 'approve',
+                              version: selectedVersion,
+                            })
+                          }
+                          variant="primary"
                         >
                           3. Approve
-                        </button>
-                        <button
-                          className="admin-btn primary"
-                          disabled={busy || selectedVersion.status !== 'approved'}
-                          onClick={() => void handlePublish()}
-                          type="button"
+                        </Button>
+                        <Button
+                          disabled={
+                            busy || selectedVersion.status !== 'approved'
+                          }
+                          onClick={() =>
+                            setPendingConfirm({
+                              kind: 'publish',
+                              version: selectedVersion,
+                            })
+                          }
+                          variant="primary"
                         >
                           4. Publish Live
-                        </button>
+                        </Button>
                       </>
                     )}
                   </div>
@@ -960,48 +1014,43 @@ export default function AdminPromptsPage() {
 
           {/* Validation & Test Results */}
           {(validationResult || testResult) && (
-            <section className="admin-card">
-              <div className="admin-card-head">
+            <section className="admin-card admin-stack">
+              <div className="admin-card-head" style={{ marginBottom: 0 }}>
                 <h2>Validation &amp; Test Results</h2>
               </div>
               {validationResult && (
-                <div
-                  className={`admin-banner ${
+                <AlertBanner
+                  role="status"
+                  title={`Validation ${validationResult.validation_passed ? 'Passed' : 'Failed'}:`}
+                  tone={
                     validationResult.validation_passed ? 'success' : 'error'
-                  }`}
-                  style={{ marginBottom: 12 }}
+                  }
                 >
-                  <div>
-                    <strong>
-                      Validation {validationResult.validation_passed ? 'Passed' : 'Failed'}:
-                    </strong>{' '}
-                    {validationResult.errors.length === 0
-                      ? 'All fields, bounds, and core rule checks passed.'
-                      : validationResult.errors.join(' ')}
-                  </div>
-                </div>
+                  {validationResult.errors.length === 0
+                    ? 'All fields, bounds, and core rule checks passed.'
+                    : validationResult.errors.join(' ')}
+                </AlertBanner>
               )}
               {testResult && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div className="admin-stack-sm">
                   {testResult.checks.map((chk) => (
-                    <div
-                      className={`admin-banner ${chk.passed ? 'success' : 'error'}`}
+                    <AlertBanner
+                      action={
+                        <Badge tone={chk.passed ? 'success' : 'danger'}>
+                          {chk.passed ? 'PASS' : 'FAIL'}
+                        </Badge>
+                      }
                       key={chk.name}
+                      title={chk.name}
+                      tone={chk.passed ? 'success' : 'error'}
                     >
-                      <div>
-                        <strong>{chk.name}:</strong> {chk.detail}
-                      </div>
-                      <span className={`admin-badge ${chk.passed ? 'success' : 'danger'}`}>
-                        {chk.passed ? 'PASS' : 'FAIL'}
-                      </span>
-                    </div>
+                      {chk.detail}
+                    </AlertBanner>
                   ))}
                   {testResult.live_sample_reply && (
-                    <div className="admin-banner info">
-                      <div>
-                        <strong>Live Gemini Sample Reply:</strong> {testResult.live_sample_reply}
-                      </div>
-                    </div>
+                    <AlertBanner title="Live Gemini Sample Reply" tone="info">
+                      {testResult.live_sample_reply}
+                    </AlertBanner>
                   )}
                 </div>
               )}
@@ -1010,63 +1059,62 @@ export default function AdminPromptsPage() {
 
           {/* Prompt Preview (never calls live model) */}
           {isAdmin && !creatingNew && selectedVersion && (
-            <section className="admin-card">
-              <div className="admin-card-head">
+            <section className="admin-card admin-stack">
+              <div className="admin-card-head" style={{ marginBottom: 0 }}>
                 <div>
                   <h2>Assembled Prompt Preview</h2>
-                  <p className="admin-muted" style={{ marginTop: 4 }}>
-                    Inspect the exact system instruction assembled by the backend. Does not call Gemini.
+                  <p className="admin-card-sub">
+                    Inspect the exact system instruction assembled by the
+                    backend. Does not call Gemini.
                   </p>
                 </div>
-                <button
-                  className="admin-btn"
+                <Button
                   disabled={busy}
                   onClick={() => void handlePreview()}
-                  type="button"
+                  variant="secondary"
                 >
                   Generate Preview
-                </button>
+                </Button>
               </div>
-              <div className="admin-filters" style={{ marginBottom: 14 }}>
+              <div className="admin-filters">
+                <label className="sr-only" htmlFor="prompt-preview-lang">
+                  Preview language
+                </label>
                 <select
                   aria-label="Preview language"
                   className="admin-select"
-                  onChange={(e) => setPreviewLang(e.target.value as 'auto' | 'en' | 'bn')}
+                  id="prompt-preview-lang"
+                  onChange={(e) =>
+                    setPreviewLang(e.target.value as 'auto' | 'en' | 'bn')
+                  }
                   value={previewLang}
                 >
                   <option value="auto">Language: auto</option>
                   <option value="en">Language: en</option>
                   <option value="bn">Language: bn</option>
                 </select>
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                <label className="admin-check-label">
                   <input
                     checked={previewHasImage}
                     onChange={(e) => setPreviewHasImage(e.target.checked)}
                     type="checkbox"
                   />
-                  <span className="admin-muted">Include image vision rule</span>
+                  <span>Include image vision rule</span>
+                </label>
+                <label className="sr-only" htmlFor="prompt-preview-context">
+                  Sample sales context
                 </label>
                 <input
                   aria-label="Sample sales context"
                   className="admin-input"
+                  id="prompt-preview-context"
                   onChange={(e) => setPreviewContext(e.target.value)}
                   placeholder="Optional sample sales_context"
                   value={previewContext}
                 />
               </div>
               {previewResult && (
-                <pre
-                  className="admin-mono"
-                  style={{
-                    margin: 0,
-                    padding: 14,
-                    borderRadius: 12,
-                    border: '1px solid var(--ad-border)',
-                    background: 'var(--ad-bg)',
-                    whiteSpace: 'pre-wrap',
-                    lineHeight: 1.5,
-                  }}
-                >
+                <pre className="admin-code-pre">
                   {previewResult.assembled_system_instruction}
                 </pre>
               )}
@@ -1074,6 +1122,53 @@ export default function AdminPromptsPage() {
           )}
         </>
       )}
+
+      <ConfirmDialog
+        busy={busy}
+        cancelLabel="Cancel"
+        confirmLabel={
+          pendingConfirm?.kind === 'live_test'
+            ? 'Run Live Test'
+            : pendingConfirm?.kind === 'approve'
+              ? 'Approve Version'
+              : pendingConfirm?.kind === 'publish'
+                ? 'Publish Live'
+                : 'Rollback Live Prompt'
+        }
+        consequence={
+          pendingConfirm?.kind === 'live_test'
+            ? 'This will make one live provider call subject to AI spending controls.'
+            : pendingConfirm?.kind === 'approve'
+              ? 'Approved versions become immutable and eligible for live publication.'
+              : pendingConfirm?.kind === 'publish'
+                ? 'Live visitor conversations will immediately begin using this prompt version.'
+                : 'Live visitor conversations will immediately revert to this earlier verified version.'
+        }
+        description={
+          pendingConfirm?.kind === 'live_test'
+            ? 'Run an optional live Gemini smoke test against this draft?'
+            : pendingConfirm?.kind === 'approve'
+              ? `Approve ${pendingConfirm.version.style_key} v${pendingConfirm.version.version} (${pendingConfirm.version.title})?`
+              : pendingConfirm?.kind === 'publish'
+                ? `Publish ${pendingConfirm.version.style_key} v${pendingConfirm.version.version} to live visitor conversations immediately?`
+                : pendingConfirm?.kind === 'rollback'
+                  ? `Roll back live prompt to ${pendingConfirm.version.style_key} v${pendingConfirm.version.version} (${pendingConfirm.version.title})?`
+                  : ''
+        }
+        onCancel={() => setPendingConfirm(null)}
+        onConfirm={handleConfirmDialog}
+        open={pendingConfirm !== null}
+        title={
+          pendingConfirm?.kind === 'live_test'
+            ? 'Run Live Gemini Smoke Test'
+            : pendingConfirm?.kind === 'approve'
+              ? 'Approve Prompt Version'
+              : pendingConfirm?.kind === 'publish'
+                ? 'Publish Prompt Version'
+                : 'Rollback Live Prompt'
+        }
+        tone={pendingConfirm?.kind === 'rollback' ? 'danger' : 'primary'}
+      />
     </div>
   );
 }

@@ -179,6 +179,11 @@ describe('AdminUsersPage', () => {
     // Trigger 409 conflict on Deactivate -> error must remain visible after loadAll()
     const deactivateButtons = screen.getAllByRole('button', { name: 'Deactivate' });
     await user.click(deactivateButtons[1]);
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', {
+        name: 'Deactivate Account',
+      }),
+    );
 
     await waitFor(() => {
       expect(screen.queryByText('Loading user accounts…')).not.toBeInTheDocument();
@@ -191,6 +196,11 @@ describe('AdminUsersPage', () => {
     mode = 'expired';
     const refreshedDeactivateButtons = screen.getAllByRole('button', { name: 'Deactivate' });
     await user.click(refreshedDeactivateButtons[1]);
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', {
+        name: 'Deactivate Account',
+      }),
+    );
 
     await waitFor(() => {
       expect(replaceMock).toHaveBeenCalledWith('/admin/login');
@@ -327,6 +337,11 @@ describe('AdminUsersPage', () => {
     await user.clear(confirmPwInput);
     await user.type(confirmPwInput, 'ResetTempPass123!');
     await user.click(screen.getByRole('button', { name: 'Set Temporary Password' }));
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', {
+        name: 'Reset Password',
+      }),
+    );
 
     expect(await screen.findByRole('status')).toHaveTextContent(
       'Temporary password set for sales@agency.local and active sessions revoked. Share the temporary password securely out-of-band.',
@@ -371,6 +386,11 @@ describe('AdminUsersPage', () => {
     expect(opRow).not.toBeNull();
 
     await user.click(within(opRow!).getByRole('button', { name: 'Revoke Sessions' }));
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', {
+        name: 'Revoke Sessions',
+      }),
+    );
 
     expect(await screen.findByRole('status')).toHaveTextContent(
       'Revoked 2 active session(s) for sales@agency.local.',
@@ -453,9 +473,15 @@ describe('AdminUsersPage', () => {
     expect(opRow).not.toBeNull();
 
     await user.click(within(opRow!).getByRole('button', { name: 'Deactivate' }));
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }),
+    );
     await user.click(within(opRow!).getByRole('button', { name: 'Revoke Sessions' }));
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }),
+    );
 
-    expect(confirmSpy).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(
       fetchMock.mock.calls.some(
         ([, init]) => init?.method === 'PATCH' || init?.method === 'POST',

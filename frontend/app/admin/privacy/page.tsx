@@ -1,6 +1,16 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+
+import {
+  AlertBanner,
+  Badge,
+  BadgeTone,
+  Button,
+  ConfirmDialog,
+  EmptyState,
+  PageHeader,
+} from '../../../components/ui';
 import {
   AdminApiError,
   AdminUser,
@@ -8,6 +18,13 @@ import {
   RetentionRunResponse,
   adminFetch,
 } from '../lib';
+
+function requestStatusTone(status: string): BadgeTone {
+  if (status === 'open') return 'warning';
+  if (status === 'completed') return 'success';
+  if (status === 'rejected') return 'neutral';
+  return 'info';
+}
 
 export default function AdminPrivacyPage() {
   const [requests, setRequests] = useState<PrivacyRequestItem[]>([]);
@@ -18,6 +35,10 @@ export default function AdminPrivacyPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const [pendingDeleteRequest, setPendingDeleteRequest] =
+    useState<PrivacyRequestItem | null>(null);
+  const [confirmRetentionOpen, setConfirmRetentionOpen] = useState(false);
 
   async function loadAll() {
     setLoading(true);
@@ -31,7 +52,9 @@ export default function AdminPrivacyPage() {
       setMe(user);
     } catch (err) {
       setError(
-        err instanceof AdminApiError ? err.message : 'Failed to load privacy requests.',
+        err instanceof AdminApiError
+          ? err.message
+          : 'Failed to load privacy requests.',
       );
     } finally {
       setLoading(false);
@@ -42,18 +65,10 @@ export default function AdminPrivacyPage() {
     void loadAll();
   }, []);
 
-  async function handleRequestAction(
+  async function executeRequestAction(
     id: string,
     status: 'completed' | 'rejected',
   ) {
-    if (
-      status === 'completed' &&
-      !window.confirm(
-        'Approve deletion request? This will permanently delete the visitor conversation, messages, attachments, and associated lead.',
-      )
-    ) {
-      return;
-    }
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -87,23 +102,18 @@ export default function AdminPrivacyPage() {
     }
   }
 
-  async function runRetention(dryRun: boolean) {
-    if (
-      !dryRun &&
-      !window.confirm(
-        'Execute retention cleanup? This will permanently delete eligible orphan uploads, expired sessions, and inactive conversations.',
-      )
-    ) {
-      return;
-    }
+  async function executeRetention(dryRun: boolean) {
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      const res = await adminFetch<RetentionRunResponse>('/api/admin/retention/run', {
-        method: 'POST',
-        body: JSON.stringify({ dry_run: dryRun }),
-      });
+      const res = await adminFetch<RetentionRunResponse>(
+        '/api/admin/retention/run',
+        {
+          method: 'POST',
+          body: JSON.stringify({ dry_run: dryRun }),
+        },
+      );
       setRetentionResult(res);
       setNotice(
         dryRun
@@ -111,7 +121,9 @@ export default function AdminPrivacyPage() {
           : 'Retention cleanup executed.',
       );
     } catch (err) {
-      setError(err instanceof AdminApiError ? err.message : 'Retention run failed.');
+      setError(
+        err instanceof AdminApiError ? err.message : 'Retention run failed.',
+      );
     } finally {
       setBusy(false);
     }
@@ -120,81 +132,117 @@ export default function AdminPrivacyPage() {
   const isAdmin = me?.role === 'admin';
 
   return (
-    <div className="admin-page">
-      <div className="admin-header">
-        <div>
-          <h1>Privacy Requests &amp; Retention</h1>
-          <p className="admin-sub">
-            Review visitor deletion requests and run idempotent data retention cleanup.
-          </p>
-        </div>
-        {isAdmin && (
-          <div style={{ display: 'flex', gap: 10 }}>
-            <button
-              className="admin-btn"
-              disabled={busy}
-              onClick={() => void runRetention(true)}
-              type="button"
-            >
-              Retention Dry Run
-            </button>
-            <button
-              className="admin-btn danger"
-              disabled={busy}
-              onClick={() => void runRetention(false)}
-              type="button"
-            >
-              Execute Retention Cleanup
-            </button>
-          </div>
-        )}
-      </div>
+    <div className="admin-container">
+      <PageHeader
+        actions={
+          isAdmin ? (
+            <div className="admin-actions-row">
+              <Button
+                disabled={busy}
+                onClick={() => void executeRetention(true)}
+                variant="secondary"
+              >
+                Retention Dry Run
+              </Button>
+              <Button
+                disabled={busy}
+                onClick={() => setConfirmRetentionOpen(true)}
+                variant="danger"
+              >
+                Execute Retention Cleanup
+              </Button>
+            </div>
+          ) : undefined
+        }
+        description="Review visitor deletion requests and run idempotent data retention cleanup."
+        title="Privacy Requests & Retention"
+      />
 
-      {error && (
-        <p className="admin-alert error" role="alert">
-          {error}
-        </p>
-      )}
-      {notice && (
-        <p className="admin-alert info" role="status">
-          {notice}
-        </p>
-      )}
+      {error && <AlertBanner tone="error">{error}</AlertBanner>}
+      {notice && <AlertBanner tone="info">{notice}</AlertBanner>}
 
       {retentionResult && (
-        <div className="admin-card">
-          <h2>
-            Retention {retentionResult.dry_run ? 'Dry-Run Preview' : 'Execution Summary'}
-          </h2>
-          <ul>
-            <li>Unlinked uploads (&gt;24h): {retentionResult.orphan_uploads_deleted}</li>
-            <li>Expired visitor sessions (&gt;30d): {retentionResult.expired_visitor_sessions_deleted}</li>
-            <li>Expired admin sessions (&gt;30d): {retentionResult.expired_admin_sessions_deleted}</li>
-            <li>Inactive conversations (&gt;180d, no active lead/handoff): {retentionResult.inactive_conversations_deleted}</li>
-            <li>Pending file deletion retries: {retentionResult.pending_storage_deletions}</li>
+        <section className="admin-card admin-danger-zone">
+          <div className="admin-card-head">
+            <div>
+              <h2>
+                Retention{' '}
+                {retentionResult.dry_run
+                  ? 'Dry-Run Preview'
+                  : 'Execution Summary'}
+              </h2>
+              <p className="admin-card-sub">
+                {retentionResult.dry_run
+                  ? 'Simulated counts only — no records were modified.'
+                  : 'Permanent cleanup results recorded in the audit log.'}
+              </p>
+            </div>
+            <Badge tone={retentionResult.dry_run ? 'info' : 'warning'}>
+              {retentionResult.dry_run ? 'Dry Run' : 'Executed'}
+            </Badge>
+          </div>
+          <dl className="admin-dl">
+            <div className="admin-dl-item">
+              <dt>Unlinked uploads (&gt;24h)</dt>
+              <dd>{retentionResult.orphan_uploads_deleted}</dd>
+            </div>
+            <div className="admin-dl-item">
+              <dt>Expired visitor sessions (&gt;30d)</dt>
+              <dd>{retentionResult.expired_visitor_sessions_deleted}</dd>
+            </div>
+            <div className="admin-dl-item">
+              <dt>Expired admin sessions (&gt;30d)</dt>
+              <dd>{retentionResult.expired_admin_sessions_deleted}</dd>
+            </div>
+            <div className="admin-dl-item">
+              <dt>Inactive conversations (&gt;180d, no active lead/handoff)</dt>
+              <dd>{retentionResult.inactive_conversations_deleted}</dd>
+            </div>
+            <div className="admin-dl-item">
+              <dt>Pending file deletion retries</dt>
+              <dd>{retentionResult.pending_storage_deletions}</dd>
+            </div>
             {!retentionResult.dry_run && (
-              <li>
-                File deletion jobs: {retentionResult.storage_deletions_completed} completed ·{' '}
-                {retentionResult.storage_deletions_failed} failed
-              </li>
+              <div className="admin-dl-item">
+                <dt>Storage Cleanup</dt>
+                <dd>
+                  File deletion jobs: {retentionResult.storage_deletions_completed}{' '}
+                  completed · {retentionResult.storage_deletions_failed} failed
+                </dd>
+              </div>
             )}
-          </ul>
+          </dl>
           {retentionResult.pending_storage_deletions > 0 && (
-            <p className="admin-alert info">
-              {retentionResult.pending_storage_deletions} file deletion job(s) remain pending retry.
-            </p>
+            <div style={{ marginTop: 'var(--space-4)' }}>
+              <AlertBanner tone="warning">
+                {retentionResult.pending_storage_deletions} file deletion job(s)
+                remain pending retry.
+              </AlertBanner>
+            </div>
           )}
-        </div>
+        </section>
       )}
 
-      <div className="admin-card">
-        <h2>Visitor Privacy Requests</h2>
+      <section className="admin-table-wrap">
+        <div className="admin-table-head">
+          <h2>Visitor Privacy Requests</h2>
+          <Badge tone="neutral">
+            {requests.length} request{requests.length === 1 ? '' : 's'}
+          </Badge>
+        </div>
         {loading ? (
-          <p>Loading…</p>
+          <p className="admin-empty" role="status">
+            Loading…
+          </p>
         ) : requests.length === 0 ? (
-          <p className="admin-muted">No privacy requests recorded.</p>
+          <div className="admin-table-empty">
+            <EmptyState
+              description="Visitor deletion and privacy requests will appear here for administrator review."
+              title="No privacy requests recorded."
+            />
+          </div>
         ) : (
-          <div className="admin-table-wrap">
+          <div className="admin-table-scroll">
             <table className="admin-table">
               <thead>
                 <tr>
@@ -208,39 +256,54 @@ export default function AdminPrivacyPage() {
               </thead>
               <tbody>
                 {requests.map((req) => (
-                  <tr key={req.id}>
-                    <td>{req.request_type}</td>
-                    <td>{req.status}</td>
-                    <td><code>{req.conversation_id ?? 'deleted'}</code></td>
+                  <tr
+                    className={
+                      req.status === 'open' ? 'admin-row-highlight' : undefined
+                    }
+                    key={req.id}
+                  >
+                    <td>
+                      <Badge tone="neutral">{req.request_type}</Badge>
+                    </td>
+                    <td>
+                      <Badge dot tone={requestStatusTone(req.status)}>
+                        {req.status}
+                      </Badge>
+                    </td>
+                    <td>
+                      <code className="admin-mono">
+                        {req.conversation_id ?? 'deleted'}
+                      </code>
+                    </td>
                     <td>{req.contact_email ?? '—'}</td>
-                    <td>{new Date(req.created_at).toLocaleString()}</td>
+                    <td className="admin-timestamp">
+                      {new Date(req.created_at).toLocaleString()}
+                    </td>
                     {isAdmin && (
                       <td>
                         {req.status === 'open' ? (
-                          <div style={{ display: 'flex', gap: 8 }}>
-                            <button
-                              className="admin-btn primary"
+                          <div className="admin-actions-row">
+                            <Button
                               disabled={busy}
-                              onClick={() =>
-                                void handleRequestAction(req.id, 'completed')
-                              }
-                              type="button"
+                              onClick={() => setPendingDeleteRequest(req)}
+                              size="sm"
+                              variant="danger"
                             >
                               Approve &amp; Delete
-                            </button>
-                            <button
-                              className="admin-btn"
+                            </Button>
+                            <Button
                               disabled={busy}
                               onClick={() =>
-                                void handleRequestAction(req.id, 'rejected')
+                                void executeRequestAction(req.id, 'rejected')
                               }
-                              type="button"
+                              size="sm"
+                              variant="secondary"
                             >
                               Reject
-                            </button>
+                            </Button>
                           </div>
                         ) : (
-                          <span>—</span>
+                          <span className="admin-muted">—</span>
                         )}
                       </td>
                     )}
@@ -250,7 +313,42 @@ export default function AdminPrivacyPage() {
             </table>
           </div>
         )}
-      </div>
+      </section>
+
+      <ConfirmDialog
+        busy={busy}
+        cancelLabel="Cancel"
+        confirmLabel="Approve & Delete"
+        consequence="This permanently deletes the visitor conversation, messages, uploaded attachments, and associated lead record. This cannot be undone."
+        description="Approve this deletion request and erase the associated visitor data?"
+        onCancel={() => setPendingDeleteRequest(null)}
+        onConfirm={() => {
+          if (pendingDeleteRequest) {
+            const req = pendingDeleteRequest;
+            setPendingDeleteRequest(null);
+            void executeRequestAction(req.id, 'completed');
+          }
+        }}
+        open={pendingDeleteRequest !== null}
+        title="Approve deletion request"
+        tone="danger"
+      />
+
+      <ConfirmDialog
+        busy={busy}
+        cancelLabel="Cancel"
+        confirmLabel="Execute Cleanup"
+        consequence="Eligible orphan uploads, expired sessions, and inactive conversations will be permanently deleted. Run a Dry Run first if you want to preview counts."
+        description="Execute data retention cleanup now?"
+        onCancel={() => setConfirmRetentionOpen(false)}
+        onConfirm={() => {
+          setConfirmRetentionOpen(false);
+          void executeRetention(false);
+        }}
+        open={confirmRetentionOpen}
+        title="Execute retention cleanup"
+        tone="danger"
+      />
     </div>
   );
 }

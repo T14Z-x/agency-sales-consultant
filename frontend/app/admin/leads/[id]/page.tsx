@@ -5,11 +5,25 @@ import { useParams, useRouter } from 'next/navigation';
 import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 
 import {
+  AlertBanner,
+  Badge,
+  BadgeTone,
+  Button,
+  EmptyState,
+  PageHeader,
+} from '../../../../components/ui';
+import {
   AdminApiError,
   LeadDetailResponse,
   adminFetch,
   formatTimestamp,
 } from '../../lib';
+
+function factTone(status: string): BadgeTone {
+  if (status === 'confirmed' || status === 'corrected') return 'success';
+  if (status === 'rejected') return 'danger';
+  return 'warning';
+}
 
 export default function AdminLeadDetailPage() {
   const params = useParams<{ id: string }>();
@@ -196,7 +210,9 @@ export default function AdminLeadDetailPage() {
   if (loading) {
     return (
       <div className="admin-container">
-        <p className="admin-empty">Loading lead profile…</p>
+        <p className="admin-empty" role="status">
+          Loading lead profile…
+        </p>
       </div>
     );
   }
@@ -204,78 +220,74 @@ export default function AdminLeadDetailPage() {
   if (!lead) {
     return (
       <div className="admin-container">
-        <Link className="admin-link" href="/admin/leads">
-          ← Back to leads
-        </Link>
-        {error && (
-          <p className="error" role="alert">
-            {error}
-          </p>
-        )}
+        <div>
+          <Link className="admin-link" href="/admin/leads">
+            ← Back to leads
+          </Link>
+        </div>
+        {error && <AlertBanner tone="error">{error}</AlertBanner>}
       </div>
     );
   }
 
   return (
     <div className="admin-container">
-      <header className="admin-header">
-        <div>
-          <Link className="admin-link" href="/admin/leads">
-            ← Back to leads
-          </Link>
-          <h1 style={{ marginTop: 8 }}>
-            {lead.company_name ||
-              lead.contact_name ||
-              `Lead #${lead.id.slice(0, 8)}`}
-          </h1>
-          <p>
-            <span className="admin-mono">{lead.id}</span> · Updated{' '}
-            {formatTimestamp(lead.updated_at)}
-          </p>
-        </div>
+      <div>
+        <Link className="admin-link" href="/admin/leads">
+          ← Back to leads
+        </Link>
+      </div>
 
-        {lead.conversation_id && (
-          <Link
-            className="admin-btn primary"
-            href={`/admin/conversations/${lead.conversation_id}`}
-          >
-            View Chat Transcript →
-          </Link>
-        )}
-      </header>
+      <PageHeader
+        actions={
+          lead.conversation_id ? (
+            <Link
+              className="admin-btn primary"
+              href={`/admin/conversations/${lead.conversation_id}`}
+            >
+              View Chat Transcript →
+            </Link>
+          ) : undefined
+        }
+        title={
+          lead.company_name ||
+          lead.contact_name ||
+          `Lead #${lead.id.slice(0, 8)}`
+        }
+      />
 
-      {error && (
-        <p className="error" role="alert">
-          {error}
-        </p>
-      )}
-      {notice && (
-        <div className="admin-banner success" role="status">
-          <span>{notice}</span>
-        </div>
-      )}
+      <div className="admin-meta-bar">
+        <span className="admin-mono">{lead.id}</span>
+        <Badge dot tone="info">
+          {lead.stage}
+        </Badge>
+        <span>Updated {formatTimestamp(lead.updated_at)}</span>
+      </div>
+
+      {error && <AlertBanner tone="error">{error}</AlertBanner>}
+      {notice && <AlertBanner tone="success">{notice}</AlertBanner>}
 
       {/* Intelligence & Recommendation Summary */}
-      <section className="admin-kpi-grid">
-        <div className="admin-card">
+      <section aria-label="Qualification summary" className="admin-kpi-grid">
+        <div className="admin-card admin-kpi-card">
           <div className="admin-kpi-top">Lead Fit</div>
-          <div className="admin-kpi-value" style={{ fontSize: '1.4rem' }}>
+          <div className="admin-kpi-value" style={{ fontSize: '1.35rem' }}>
             {lead.fit_level}
           </div>
         </div>
-        <div className="admin-card">
+        <div className="admin-card admin-kpi-card">
           <div className="admin-kpi-top">Purchase Intent</div>
-          <div className="admin-kpi-value" style={{ fontSize: '1.4rem' }}>
+          <div className="admin-kpi-value" style={{ fontSize: '1.35rem' }}>
             {lead.intent_level}
           </div>
         </div>
-        <div className="admin-card">
+        <div className="admin-card admin-kpi-card">
           <div className="admin-kpi-top">Readiness</div>
-          <div className="admin-kpi-value" style={{ fontSize: '1.4rem' }}>
+          <div className="admin-kpi-value" style={{ fontSize: '1.35rem' }}>
             {lead.readiness_level}
           </div>
         </div>
-        <div className="admin-card">
+        <div className="admin-card admin-kpi-card">
           <div className="admin-kpi-top">Recommended Services</div>
           <div className="admin-kpi-value" style={{ fontSize: '1.05rem' }}>
             {lead.recommended_services.length > 0
@@ -295,12 +307,22 @@ export default function AdminLeadDetailPage() {
       {/* Contact & Pipeline Stage */}
       <form className="admin-card" onSubmit={handleLeadUpdate}>
         <div className="admin-card-head">
-          <h2>Contact &amp; Pipeline Stage</h2>
-          <button className="admin-btn primary" disabled={saving} type="submit">
+          <div>
+            <h2>Contact &amp; Pipeline Stage</h2>
+            <p className="admin-card-sub">
+              Keep prospect contact details and qualification stage up to date.
+            </p>
+          </div>
+          <Button
+            disabled={saving}
+            loading={saving}
+            type="submit"
+            variant="primary"
+          >
             {saving ? 'Saving…' : 'Save Details'}
-          </button>
+          </Button>
         </div>
-        <div className="admin-grid">
+        <div className="admin-form-grid">
           <div className="admin-field">
             <label htmlFor="lead-company">Company</label>
             <input
@@ -368,182 +390,179 @@ export default function AdminLeadDetailPage() {
 
       {/* Extracted Facts with Evidence */}
       <section className="admin-table-wrap">
-        <div
-          className="admin-card-head"
-          style={{ padding: '18px 20px 10px', marginBottom: 0 }}
-        >
+        <div className="admin-table-head">
           <h2>Extracted Profile Facts</h2>
-          <span className="admin-pill-tag">{lead.facts.length} facts</span>
+          <Badge tone="neutral">{lead.facts.length} facts</Badge>
         </div>
         {lead.facts.length === 0 ? (
-          <p className="admin-empty">No profile facts extracted yet.</p>
+          <div className="admin-table-empty">
+            <EmptyState
+              description="Facts extracted from visitor messages will appear here with source evidence."
+              title="No profile facts extracted yet."
+            />
+          </div>
         ) : (
-          <table className="admin-table">
-            <thead>
-              <tr>
-                <th>Field</th>
-                <th>Value &amp; Evidence</th>
-                <th>Status</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {lead.facts.map((fact) => (
-                <tr key={fact.id}>
-                  <td>
-                    <strong>{fact.field_name}</strong>
-                    <div className="admin-mono">{fact.source}</div>
-                  </td>
-                  <td>
-                    {editingFactId === fact.id ? (
-                      <div style={{ display: 'flex', gap: 8 }}>
-                        <input
-                          aria-label={`Edit value for ${fact.field_name}`}
-                          className="admin-input"
-                          disabled={updatingFactId === fact.id}
-                          maxLength={1000}
-                          onChange={(e) => setFactEditText(e.target.value)}
-                          value={factEditText}
-                        />
-                        <button
-                          className="admin-btn primary"
+          <div className="admin-table-scroll">
+            <table className="admin-table">
+              <thead>
+                <tr>
+                  <th>Field</th>
+                  <th>Value &amp; Evidence</th>
+                  <th>Status</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {lead.facts.map((fact) => (
+                  <tr key={fact.id}>
+                    <td>
+                      <strong>{fact.field_name}</strong>
+                      <div className="admin-mono">{fact.source}</div>
+                    </td>
+                    <td>
+                      {editingFactId === fact.id ? (
+                        <div className="admin-actions-row">
+                          <input
+                            aria-label={`Edit value for ${fact.field_name}`}
+                            className="admin-input"
+                            disabled={updatingFactId === fact.id}
+                            maxLength={1000}
+                            onChange={(e) => setFactEditText(e.target.value)}
+                            value={factEditText}
+                          />
+                          <Button
+                            disabled={updatingFactId === fact.id}
+                            onClick={() =>
+                              void handleFactAction(
+                                fact.id,
+                                'corrected',
+                                factEditText,
+                              )
+                            }
+                            size="sm"
+                            variant="primary"
+                          >
+                            Save
+                          </Button>
+                          <Button
+                            disabled={updatingFactId === fact.id}
+                            onClick={() => setEditingFactId(null)}
+                            size="sm"
+                            variant="secondary"
+                          >
+                            Cancel
+                          </Button>
+                        </div>
+                      ) : (
+                        <>
+                          <div>{fact.value_text}</div>
+                          {fact.evidence_quote && (
+                            <div className="admin-field-hint">
+                              Evidence: &ldquo;{fact.evidence_quote}&rdquo;
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </td>
+                    <td>
+                      <Badge dot tone={factTone(fact.confirmation_status)}>
+                        {fact.confirmation_status}
+                      </Badge>
+                    </td>
+                    <td>
+                      <div className="admin-actions-row">
+                        <Button
                           disabled={updatingFactId === fact.id}
                           onClick={() =>
-                            void handleFactAction(
-                              fact.id,
-                              'corrected',
-                              factEditText,
-                            )
+                            void handleFactAction(fact.id, 'confirmed')
                           }
-                          type="button"
+                          size="sm"
+                          variant="primary"
                         >
-                          Save
-                        </button>
-                        <button
-                          className="admin-btn"
+                          Confirm
+                        </Button>
+                        <Button
                           disabled={updatingFactId === fact.id}
-                          onClick={() => setEditingFactId(null)}
-                          type="button"
+                          onClick={() => {
+                            setEditingFactId(fact.id);
+                            setFactEditText(fact.value_text);
+                          }}
+                          size="sm"
+                          variant="secondary"
                         >
-                          Cancel
-                        </button>
+                          Edit
+                        </Button>
+                        <Button
+                          disabled={updatingFactId === fact.id}
+                          onClick={() =>
+                            void handleFactAction(fact.id, 'rejected')
+                          }
+                          size="sm"
+                          variant="danger"
+                        >
+                          Reject
+                        </Button>
                       </div>
-                    ) : (
-                      <>
-                        <div>{fact.value_text}</div>
-                        {fact.evidence_quote && (
-                          <div
-                            style={{
-                              color: 'var(--ad-muted)',
-                              fontSize: '0.78rem',
-                              marginTop: 4,
-                            }}
-                          >
-                            Evidence: &ldquo;{fact.evidence_quote}&rdquo;
-                          </div>
-                        )}
-                      </>
-                    )}
-                  </td>
-                  <td>
-                    <span
-                      className={`admin-badge${
-                        fact.confirmation_status === 'confirmed' ||
-                        fact.confirmation_status === 'corrected'
-                          ? ' accent'
-                          : ''
-                      }`}
-                    >
-                      {fact.confirmation_status}
-                    </span>
-                  </td>
-                  <td>
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                      <button
-                        className="admin-btn primary"
-                        disabled={updatingFactId === fact.id}
-                        onClick={() =>
-                          void handleFactAction(fact.id, 'confirmed')
-                        }
-                        type="button"
-                      >
-                        Confirm
-                      </button>
-                      <button
-                        className="admin-btn"
-                        disabled={updatingFactId === fact.id}
-                        onClick={() => {
-                          setEditingFactId(fact.id);
-                          setFactEditText(fact.value_text);
-                        }}
-                        type="button"
-                      >
-                        Edit
-                      </button>
-                      <button
-                        className="admin-btn danger"
-                        disabled={updatingFactId === fact.id}
-                        onClick={() =>
-                          void handleFactAction(fact.id, 'rejected')
-                        }
-                        type="button"
-                      >
-                        Reject
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </section>
 
       {/* Internal Notes */}
       <section className="admin-card">
         <div className="admin-card-head">
-          <h2>Internal Sales Notes</h2>
+          <div>
+            <h2>Internal Sales Notes</h2>
+            <p className="admin-card-sub">
+              Private context for account executives and sales operators.
+            </p>
+          </div>
+          <Badge tone="neutral">{lead.notes.length} notes</Badge>
         </div>
         <form
+          className="admin-filters"
           onSubmit={handleAddNote}
-          style={{ display: 'flex', gap: 10, marginBottom: 16 }}
+          style={{ marginBottom: 'var(--space-4)' }}
         >
+          <label className="sr-only" htmlFor="lead-internal-note">
+            Internal sales note
+          </label>
           <input
             aria-label="Internal sales note"
             className="admin-input"
             disabled={addingNote}
+            id="lead-internal-note"
             maxLength={2000}
             onChange={(e) => setNoteBody(e.target.value)}
             placeholder="Add a note for your team…"
             value={noteBody}
           />
-          <button
-            className="admin-btn primary"
+          <Button
             disabled={addingNote}
+            loading={addingNote}
             type="submit"
+            variant="primary"
           >
             {addingNote ? 'Adding…' : 'Add Note'}
-          </button>
+          </Button>
         </form>
         {lead.notes.length === 0 ? (
-          <p style={{ color: 'var(--ad-muted)', margin: 0 }}>No notes yet.</p>
+          <p className="admin-muted">No notes yet.</p>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div className="admin-stack-sm">
             {lead.notes.map((note) => (
-              <div
-                key={note.id}
-                style={{
-                  padding: '10px 14px',
-                  borderRadius: 10,
-                  border: '1px solid var(--ad-border)',
-                  background: 'var(--ad-bg)',
-                }}
-              >
-                <div className="admin-mono" style={{ marginBottom: 4 }}>
-                  {note.author_name ?? 'Team'} ·{' '}
-                  {formatTimestamp(note.created_at)}
+              <div className="admin-msg" key={note.id}>
+                <div className="admin-msg-meta">
+                  <span>{note.author_name ?? 'Team'}</span>
+                  <span className="admin-timestamp">
+                    {formatTimestamp(note.created_at)}
+                  </span>
                 </div>
-                <div>{note.body}</div>
+                <p className="admin-msg-body">{note.body}</p>
               </div>
             ))}
           </div>

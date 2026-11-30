@@ -2,6 +2,15 @@
 
 import { useRouter } from 'next/navigation';
 import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+
+import {
+  AlertBanner,
+  Badge,
+  Button,
+  ConfirmDialog,
+  EmptyState,
+  PageHeader,
+} from '../../../components/ui';
 import {
   AdminApiError,
   AdminRole,
@@ -11,6 +20,11 @@ import {
   adminFetch,
   formatTimestamp,
 } from '../lib';
+
+type UserConfirmAction =
+  | { kind: 'deactivate'; user: AdminUserListItem }
+  | { kind: 'reset_password'; user: AdminUserListItem }
+  | { kind: 'revoke_sessions'; user: AdminUserListItem };
 
 export default function AdminUsersPage() {
   const router = useRouter();
@@ -47,7 +61,9 @@ export default function AdminUsersPage() {
   const [confirmNewTempPassword, setConfirmNewTempPassword] = useState('');
 
   // Edit user panel
-  const [editingUser, setEditingUser] = useState<AdminUserListItem | null>(null);
+  const [editingUser, setEditingUser] = useState<AdminUserListItem | null>(
+    null,
+  );
   const [editFullName, setEditFullName] = useState('');
   const [editRole, setEditRole] = useState<AdminRole>('operator');
 
@@ -56,28 +72,35 @@ export default function AdminUsersPage() {
   const [resetTempPassword, setResetTempPassword] = useState('');
   const [confirmResetTempPassword, setConfirmResetTempPassword] = useState('');
 
-  const loadAll = useCallback(async (options?: { preserveError?: boolean }) => {
-    setLoading(true);
-    if (!options?.preserveError) {
-      setError(null);
-    }
-    try {
-      const currentUser = await adminFetch<AdminUser>('/api/admin/auth/me');
-      setMe(currentUser);
-      if (currentUser.role !== 'admin') {
-        setUsers([]);
-        return;
+  // Confirmation modal state
+  const [pendingConfirm, setPendingConfirm] =
+    useState<UserConfirmAction | null>(null);
+
+  const loadAll = useCallback(
+    async (options?: { preserveError?: boolean }) => {
+      setLoading(true);
+      if (!options?.preserveError) {
+        setError(null);
       }
-      const list = await adminFetch<AdminUserListItem[]>('/api/admin/users');
-      setUsers(list);
-    } catch (err) {
-      handleApiError(err, 'Failed to load admin users.');
-    } finally {
-      if (!redirectedRef.current) {
-        setLoading(false);
+      try {
+        const currentUser = await adminFetch<AdminUser>('/api/admin/auth/me');
+        setMe(currentUser);
+        if (currentUser.role !== 'admin') {
+          setUsers([]);
+          return;
+        }
+        const list = await adminFetch<AdminUserListItem[]>('/api/admin/users');
+        setUsers(list);
+      } catch (err) {
+        handleApiError(err, 'Failed to load admin users.');
+      } finally {
+        if (!redirectedRef.current) {
+          setLoading(false);
+        }
       }
-    }
-  }, [handleApiError]);
+    },
+    [handleApiError],
+  );
 
   useEffect(() => {
     void loadAll();
@@ -172,17 +195,11 @@ export default function AdminUsersPage() {
     }
   }
 
-  async function handleToggleActive(target: AdminUserListItem) {
+  async function executeToggleActive(
+    target: AdminUserListItem,
+    nextActive: boolean,
+  ) {
     if (busy) return;
-    const nextActive = !target.is_active;
-    if (
-      !nextActive &&
-      !window.confirm(
-        `Deactivate ${target.email}? This will immediately revoke all active sessions for this user.`,
-      )
-    ) {
-      return;
-    }
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -211,6 +228,15 @@ export default function AdminUsersPage() {
     }
   }
 
+  function handleToggleActiveClick(target: AdminUserListItem) {
+    if (busy) return;
+    if (target.is_active) {
+      setPendingConfirm({ kind: 'deactivate', user: target });
+    } else {
+      void executeToggleActive(target, true);
+    }
+  }
+
   function openResetPassword(target: AdminUserListItem) {
     if (target.id === me?.id) return;
     setEditingUser(null);
@@ -221,7 +247,7 @@ export default function AdminUsersPage() {
     setNotice(null);
   }
 
-  async function handleResetPassword(e: FormEvent<HTMLFormElement>) {
+  function handleResetPasswordSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!resetUser || busy) return;
     setError(null);
@@ -234,17 +260,16 @@ export default function AdminUsersPage() {
       setError('Temporary password and confirmation do not match.');
       return;
     }
-    if (
-      !window.confirm(
-        `Reset password for ${resetUser.email}? This will revoke all active sessions and require a password change on next login.`,
-      )
-    ) {
-      return;
-    }
+    setPendingConfirm({ kind: 'reset_password', user: resetUser });
+  }
+
+  async function executeResetPassword(target: AdminUserListItem) {
     setBusy(true);
+    setError(null);
+    setNotice(null);
     try {
       const updated = await adminFetch<AdminUserListItem>(
-        `/api/admin/users/${encodeURIComponent(resetUser.id)}/reset-password`,
+        `/api/admin/users/${encodeURIComponent(target.id)}/reset-password`,
         {
           method: 'POST',
           body: JSON.stringify({ temporary_password: resetTempPassword }),
@@ -266,15 +291,8 @@ export default function AdminUsersPage() {
     }
   }
 
-  async function handleRevokeSessions(target: AdminUserListItem) {
+  async function executeRevokeSessions(target: AdminUserListItem) {
     if (busy || target.id === me?.id) return;
-    if (
-      !window.confirm(
-        `Revoke all active sessions for ${target.email}? They will need to sign in again.`,
-      )
-    ) {
-      return;
-    }
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -296,11 +314,26 @@ export default function AdminUsersPage() {
     }
   }
 
+  function handleConfirmDialog() {
+    if (!pendingConfirm) return;
+    const action = pendingConfirm;
+    setPendingConfirm(null);
+    if (action.kind === 'deactivate') {
+      void executeToggleActive(action.user, false);
+    } else if (action.kind === 'reset_password') {
+      void executeResetPassword(action.user);
+    } else if (action.kind === 'revoke_sessions') {
+      void executeRevokeSessions(action.user);
+    }
+  }
+
   if (loading) {
     return (
       <div className="admin-container">
         <div className="admin-card">
-          <p className="admin-empty">Loading user accounts…</p>
+          <p className="admin-empty" role="status">
+            Loading user accounts…
+          </p>
         </div>
       </div>
     );
@@ -309,70 +342,62 @@ export default function AdminUsersPage() {
   if (me && me.role !== 'admin') {
     return (
       <div className="admin-container">
-        <div className="admin-banner error" role="alert">
-          <div>
-            <strong>Admin Access Required:</strong> Only administrators can view or manage console user accounts.
-          </div>
-        </div>
+        <AlertBanner title="Admin Access Required" tone="error">
+          Only administrators can view or manage console user accounts.
+        </AlertBanner>
       </div>
     );
   }
 
   return (
     <div className="admin-container">
-      <header className="admin-header">
-        <div>
-          <h1>Admin User Management</h1>
-          <p>
-            Provision Admin and Operator accounts, manage roles and active status, reset temporary passwords, and revoke sessions.
-          </p>
-        </div>
-        <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-          <button
-            className="admin-btn"
-            disabled={busy}
-            onClick={() => void loadAll()}
-            type="button"
-          >
-            Refresh
-          </button>
-          <button
-            className="admin-btn primary"
-            disabled={busy}
-            onClick={() => {
-              setShowCreate((prev) => !prev);
-              setError(null);
-              setNotice(null);
-            }}
-            type="button"
-          >
-            {showCreate ? 'Close Form' : '+ New User'}
-          </button>
-        </div>
-      </header>
+      <PageHeader
+        actions={
+          <div className="admin-actions-row">
+            <Button
+              disabled={busy}
+              onClick={() => void loadAll()}
+              variant="secondary"
+            >
+              Refresh
+            </Button>
+            <Button
+              disabled={busy}
+              onClick={() => {
+                setShowCreate((prev) => !prev);
+                setError(null);
+                setNotice(null);
+              }}
+              variant="primary"
+            >
+              {showCreate ? 'Close Form' : '+ New User'}
+            </Button>
+          </div>
+        }
+        description="Provision Admin and Operator accounts, manage roles and active status, reset temporary passwords, and revoke sessions."
+        title="Admin User Management"
+      />
 
-      {error && (
-        <div className="admin-banner error" role="alert">
-          <span>{error}</span>
-        </div>
-      )}
-      {notice && (
-        <div className="admin-banner success" role="status">
-          <span>{notice}</span>
-        </div>
-      )}
+      {error && <AlertBanner tone="error">{error}</AlertBanner>}
+      {notice && <AlertBanner tone="success">{notice}</AlertBanner>}
 
       {showCreate && (
         <section className="admin-card">
           <div className="admin-card-head">
             <div>
               <h2>Create Admin or Operator Account</h2>
-              <p className="admin-muted" style={{ marginTop: 4 }}>
-                Assign a temporary password (minimum 10 characters). No email invitation is sent—share the temporary password securely out-of-band. The user will be required to change it on their next login.
+              <p className="admin-card-sub">
+                Assign a temporary password (minimum 10 characters). No email
+                invitation is sent—share the temporary password securely
+                out-of-band. The user will be required to change it on their
+                next login.
               </p>
             </div>
           </div>
-          <form className="admin-form-grid" onSubmit={(e) => void handleCreateUser(e)}>
+          <form
+            className="admin-form-grid"
+            onSubmit={(e) => void handleCreateUser(e)}
+          >
             <div className="admin-field">
               <label htmlFor="create-user-email">Email</label>
               <input
@@ -431,7 +456,9 @@ export default function AdminUsersPage() {
             </div>
 
             <div className="admin-field">
-              <label htmlFor="create-user-confirm-pw">Confirm Temporary Password</label>
+              <label htmlFor="create-user-confirm-pw">
+                Confirm Temporary Password
+              </label>
               <input
                 autoComplete="new-password"
                 className="admin-input"
@@ -448,11 +475,17 @@ export default function AdminUsersPage() {
 
             <div className="admin-form-actions">
               <span className="admin-muted">
-                Temporary passwords are never stored in browser storage or logged.
+                Temporary passwords are never stored in browser storage or
+                logged.
               </span>
-              <button className="admin-btn primary" disabled={busy} type="submit">
+              <Button
+                disabled={busy}
+                loading={busy}
+                type="submit"
+                variant="primary"
+              >
                 {busy ? 'Creating…' : 'Create Account'}
-              </button>
+              </Button>
             </div>
           </form>
         </section>
@@ -462,16 +495,19 @@ export default function AdminUsersPage() {
         <section className="admin-card">
           <div className="admin-card-head">
             <h2>Edit Account: {editingUser.email}</h2>
-            <button
-              className="admin-btn"
+            <Button
               disabled={busy}
               onClick={() => setEditingUser(null)}
-              type="button"
+              size="sm"
+              variant="secondary"
             >
               Cancel
-            </button>
+            </Button>
           </div>
-          <form className="admin-form-grid" onSubmit={(e) => void handleSaveEdit(e)}>
+          <form
+            className="admin-form-grid"
+            onSubmit={(e) => void handleSaveEdit(e)}
+          >
             <div className="admin-field">
               <label htmlFor="edit-user-name">Full Name</label>
               <input
@@ -503,39 +539,50 @@ export default function AdminUsersPage() {
             </div>
             <div className="admin-form-actions">
               <span className="admin-muted">
-                Changing a user&apos;s role revokes their active sessions immediately.
+                Changing a user&apos;s role revokes their active sessions
+                immediately.
               </span>
-              <button className="admin-btn primary" disabled={busy} type="submit">
+              <Button
+                disabled={busy}
+                loading={busy}
+                type="submit"
+                variant="primary"
+              >
                 {busy ? 'Saving…' : 'Save Changes'}
-              </button>
+              </Button>
             </div>
           </form>
         </section>
       )}
 
       {resetUser && (
-        <section className="admin-card">
+        <section className="admin-card admin-danger-zone">
           <div className="admin-card-head">
             <div>
               <h2>Reset Password: {resetUser.email}</h2>
-              <p className="admin-muted" style={{ marginTop: 4 }}>
-                Sets a temporary password (min 10 characters), revokes all active sessions, and forces a password change on next login. Share securely out-of-band.
+              <p className="admin-card-sub">
+                Sets a temporary password (min 10 characters), revokes all
+                active sessions, and forces a password change on next login.
+                Share securely out-of-band.
               </p>
             </div>
-            <button
-              className="admin-btn"
+            <Button
               disabled={busy}
               onClick={() => {
                 setResetUser(null);
                 setResetTempPassword('');
                 setConfirmResetTempPassword('');
               }}
-              type="button"
+              size="sm"
+              variant="secondary"
             >
               Cancel
-            </button>
+            </Button>
           </div>
-          <form className="admin-form-grid" onSubmit={(e) => void handleResetPassword(e)}>
+          <form
+            className="admin-form-grid"
+            onSubmit={handleResetPasswordSubmit}
+          >
             <div className="admin-field">
               <label htmlFor="reset-temp-pw">New Temporary Password</label>
               <input
@@ -551,7 +598,9 @@ export default function AdminUsersPage() {
               />
             </div>
             <div className="admin-field">
-              <label htmlFor="reset-confirm-pw">Confirm Temporary Password</label>
+              <label htmlFor="reset-confirm-pw">
+                Confirm Temporary Password
+              </label>
               <input
                 autoComplete="new-password"
                 className="admin-input"
@@ -568,23 +617,33 @@ export default function AdminUsersPage() {
               <span className="admin-muted">
                 Existing passwords are never displayed.
               </span>
-              <button className="admin-btn danger" disabled={busy} type="submit">
+              <Button
+                disabled={busy}
+                loading={busy}
+                type="submit"
+                variant="danger"
+              >
                 {busy ? 'Resetting…' : 'Set Temporary Password'}
-              </button>
+              </Button>
             </div>
           </form>
         </section>
       )}
 
-      <section className="admin-card">
-        <div className="admin-card-head">
+      <section className="admin-table-wrap">
+        <div className="admin-table-head">
           <h2>Console Accounts</h2>
-          <span className="admin-pill-tag">{users.length} users</span>
+          <Badge tone="neutral">{users.length} users</Badge>
         </div>
         {users.length === 0 ? (
-          <p className="admin-empty">No user accounts found.</p>
+          <div className="admin-table-empty">
+            <EmptyState
+              description="Create an administrator or operator account to get started."
+              title="No user accounts found."
+            />
+          </div>
         ) : (
-          <div className="admin-table-wrap">
+          <div className="admin-table-scroll">
             <table className="admin-table">
               <thead>
                 <tr>
@@ -602,104 +661,100 @@ export default function AdminUsersPage() {
                   return (
                     <tr key={u.id}>
                       <td>
-                        <strong>{u.full_name}</strong>
-                        {isSelf && (
-                          <span className="admin-badge accent" style={{ marginLeft: 8 }}>
-                            You
-                          </span>
-                        )}
-                        <div className="admin-muted" style={{ fontSize: '0.8rem' }}>
-                          {u.email}
+                        <div className="admin-actions-row">
+                          <strong>{u.full_name}</strong>
+                          {isSelf && <Badge tone="info">You</Badge>}
                         </div>
+                        <div className="admin-mono">{u.email}</div>
                       </td>
                       <td>
-                        <span
-                          className={`admin-badge ${
-                            u.role === 'admin' ? 'accent' : ''
-                          }`}
-                        >
+                        <Badge tone={u.role === 'admin' ? 'info' : 'neutral'}>
                           {u.role}
-                        </span>
+                        </Badge>
                       </td>
                       <td>
-                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                          <span
-                            className={`admin-badge ${
-                              u.is_active ? 'success' : 'danger'
-                            }`}
-                          >
+                        <div className="admin-actions-row">
+                          <Badge dot tone={u.is_active ? 'success' : 'danger'}>
                             {u.is_active ? 'Active' : 'Inactive'}
-                          </span>
+                          </Badge>
                           {u.must_change_password && (
-                            <span className="admin-badge warning">
-                              Temp Password
-                            </span>
+                            <Badge tone="warning">Temp Password</Badge>
                           )}
                         </div>
                       </td>
                       <td className="admin-num">{u.active_session_count}</td>
                       <td>
-                        <div style={{ fontSize: '0.8rem' }}>
+                        <div className="admin-timestamp">
                           Created: {formatTimestamp(u.created_at)}
                         </div>
-                        <div className="admin-muted" style={{ fontSize: '0.76rem' }}>
+                        <div className="admin-field-hint">
                           Last login:{' '}
-                          {u.last_login_at ? formatTimestamp(u.last_login_at) : 'Never'}
+                          {u.last_login_at
+                            ? formatTimestamp(u.last_login_at)
+                            : 'Never'}
                         </div>
                       </td>
                       <td>
-                        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                          <button
-                            className="admin-btn"
+                        <div className="admin-actions-row">
+                          <Button
                             disabled={busy}
                             onClick={() => openEdit(u)}
-                            type="button"
+                            size="sm"
+                            variant="secondary"
                           >
                             Edit
-                          </button>
-                          <button
-                            className="admin-btn"
+                          </Button>
+                          <Button
                             disabled={busy || isSelf}
                             onClick={() => openResetPassword(u)}
+                            size="sm"
                             title={
                               isSelf
                                 ? 'You cannot reset your own temporary password from this page.'
                                 : undefined
                             }
-                            type="button"
+                            variant="secondary"
                           >
                             Reset Password
-                          </button>
-                          <button
-                            className="admin-btn"
-                            disabled={busy || isSelf || u.active_session_count === 0}
-                            onClick={() => void handleRevokeSessions(u)}
+                          </Button>
+                          <Button
+                            disabled={
+                              busy || isSelf || u.active_session_count === 0
+                            }
+                            onClick={() =>
+                              setPendingConfirm({
+                                kind: 'revoke_sessions',
+                                user: u,
+                              })
+                            }
+                            size="sm"
                             title={
                               isSelf
                                 ? 'You cannot revoke your own active session from this page.'
                                 : undefined
                             }
-                            type="button"
+                            variant="secondary"
                           >
                             Revoke Sessions
-                          </button>
-                          <button
-                            className={`admin-btn ${u.is_active ? 'danger' : 'primary'}`}
+                          </Button>
+                          <Button
                             disabled={busy || (isSelf && u.is_active)}
-                            onClick={() => void handleToggleActive(u)}
+                            onClick={() => handleToggleActiveClick(u)}
+                            size="sm"
                             title={
                               isSelf && u.is_active
                                 ? 'You cannot deactivate your own account.'
                                 : undefined
                             }
-                            type="button"
+                            variant={u.is_active ? 'danger' : 'primary'}
                           >
                             {u.is_active ? 'Deactivate' : 'Activate'}
-                          </button>
+                          </Button>
                         </div>
                         {isSelf && (
-                          <div className="admin-muted" style={{ fontSize: '0.74rem', marginTop: 6 }}>
-                            Self password reset, session revocation, and deactivation are disabled here.
+                          <div className="admin-field-hint">
+                            Self password reset, session revocation, and
+                            deactivation are disabled here.
                           </div>
                         )}
                       </td>
@@ -711,6 +766,45 @@ export default function AdminUsersPage() {
           </div>
         )}
       </section>
+
+      <ConfirmDialog
+        busy={busy}
+        cancelLabel="Cancel"
+        confirmLabel={
+          pendingConfirm?.kind === 'deactivate'
+            ? 'Deactivate Account'
+            : pendingConfirm?.kind === 'reset_password'
+              ? 'Reset Password'
+              : 'Revoke Sessions'
+        }
+        consequence={
+          pendingConfirm?.kind === 'deactivate'
+            ? 'All active sessions for this user will be revoked immediately and they will be unable to sign in until reactivated.'
+            : pendingConfirm?.kind === 'reset_password'
+              ? 'All active sessions will be revoked and the user will be required to change this temporary password on next login.'
+              : 'The user will be signed out of all active browser sessions immediately.'
+        }
+        description={
+          pendingConfirm?.kind === 'deactivate'
+            ? `Deactivate ${pendingConfirm.user.email}?`
+            : pendingConfirm?.kind === 'reset_password'
+              ? `Reset password for ${pendingConfirm.user.email}?`
+              : pendingConfirm?.kind === 'revoke_sessions'
+                ? `Revoke all active sessions for ${pendingConfirm.user.email}?`
+                : ''
+        }
+        onCancel={() => setPendingConfirm(null)}
+        onConfirm={handleConfirmDialog}
+        open={pendingConfirm !== null}
+        title={
+          pendingConfirm?.kind === 'deactivate'
+            ? 'Deactivate user account'
+            : pendingConfirm?.kind === 'reset_password'
+              ? 'Confirm password reset'
+              : 'Revoke active sessions'
+        }
+        tone="danger"
+      />
     </div>
   );
 }

@@ -3,12 +3,18 @@
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 
+import {
+  AlertBanner,
+  Badge,
+  EmptyState,
+  PageHeader,
+} from '@/components/ui';
 import { AdminOverview, adminFetch, formatTimestamp } from './lib';
 
 const LANGUAGE_META: Record<string, { label: string; color: string }> = {
-  auto: { label: 'Auto-matched', color: '#7c5cff' },
-  en: { label: 'English', color: '#22c55e' },
-  bn: { label: 'Bangla', color: '#f59e0b' },
+  auto: { label: 'Auto-matched', color: 'var(--chart-1)' },
+  en: { label: 'English', color: 'var(--chart-2)' },
+  bn: { label: 'Bangla', color: 'var(--chart-3)' },
 };
 
 export default function AdminOverviewPage() {
@@ -26,17 +32,36 @@ export default function AdminOverviewPage() {
   if (error) {
     return (
       <div className="admin-container">
-        <p className="error" role="alert">
+        <PageHeader
+          description="Live overview of prospect consultations, activity, and shared designs."
+          title="Dashboard"
+        />
+        <AlertBanner title="Unable to load dashboard" tone="error">
           {error}
-        </p>
+        </AlertBanner>
       </div>
     );
   }
 
   if (!data) {
     return (
-      <div className="admin-container">
-        <p className="admin-empty">Loading dashboard…</p>
+      <div aria-busy="true" className="admin-container">
+        <PageHeader
+          description="Live overview of prospect consultations, activity, and shared designs."
+          title="Dashboard"
+        />
+        <section aria-label="Loading metrics" className="admin-kpi-grid">
+          {[0, 1, 2, 3].map((idx) => (
+            <div className="admin-card admin-skeleton-card" key={idx}>
+              <div className="admin-skeleton admin-skeleton-sm" />
+              <div className="admin-skeleton admin-skeleton-lg" />
+              <div className="admin-skeleton admin-skeleton-md" />
+            </div>
+          ))}
+        </section>
+        <p className="sr-only" role="status">
+          Loading dashboard…
+        </p>
       </div>
     );
   }
@@ -48,6 +73,10 @@ export default function AdminOverviewPage() {
   const maxBarMessages = Math.max(
     1,
     ...data.daily_activity.map((point) => point.messages),
+  );
+  const weeklyMessages = data.daily_activity.reduce(
+    (sum, point) => sum + point.messages,
+    0,
   );
 
   // Build SVG donut segments for language distribution
@@ -66,8 +95,9 @@ export default function AdminOverviewPage() {
     const segment = {
       key,
       count,
+      pct: data.total_conversations > 0 ? Math.round(fraction * 100) : 0,
       label: LANGUAGE_META[key]?.label ?? key.toUpperCase(),
-      color: LANGUAGE_META[key]?.color ?? '#38bdf8',
+      color: LANGUAGE_META[key]?.color ?? 'var(--chart-4)',
       dashArray: `${dashLength} ${circumference - dashLength}`,
       dashOffset: -cumulativeOffset,
     };
@@ -82,74 +112,73 @@ export default function AdminOverviewPage() {
 
   return (
     <div className="admin-container">
-      <header className="admin-header">
-        <div>
-          <h1>Dashboard</h1>
-          <p>Live overview of prospect consultations, activity, and shared designs.</p>
-        </div>
-        <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
-          <span className="admin-pill-tag">Last 7 Days</span>
-          <Link className="admin-btn" href="/admin/conversations">
-            All Conversations
-          </Link>
-        </div>
-      </header>
+      <PageHeader
+        actions={
+          <div className="admin-header-actions">
+            <Badge tone="neutral">Last 7 Days</Badge>
+            <Link className="admin-btn" href="/admin/conversations">
+              All Conversations
+            </Link>
+          </div>
+        }
+        description="Live overview of prospect consultations, activity, and shared designs."
+        title="Dashboard"
+      />
 
       {/* Row 1: 4 KPI Cards */}
-      <section className="admin-kpi-grid">
-        <div className="admin-card">
+      <section aria-label="Key metrics" className="admin-kpi-grid">
+        <article className="admin-card admin-kpi-card">
           <div className="admin-kpi-top">
             <span>Total Conversations</span>
-            <span>•••</span>
+            <Badge dot tone="success">
+              Live
+            </Badge>
           </div>
           <div className="admin-kpi-value">{data.total_conversations}</div>
-          <div className="admin-kpi-sub">
-            <strong>Live</strong> stored in PostgreSQL
-          </div>
-        </div>
+          <div className="admin-kpi-sub">Stored in PostgreSQL</div>
+        </article>
 
-        <div className="admin-card">
+        <article className="admin-card admin-kpi-card">
           <div className="admin-kpi-top">
             <span>Total Messages</span>
-            <span>•••</span>
+            <Badge tone="neutral">{weeklyMessages} / 7d</Badge>
           </div>
           <div className="admin-kpi-value">{data.total_messages}</div>
           <div className="admin-kpi-sub">
             <strong>{avgMessages}</strong> avg per conversation
           </div>
-        </div>
+        </article>
 
-        <div className="admin-card">
+        <article className="admin-card admin-kpi-card">
           <div className="admin-kpi-top">
             <span>Shared Designs</span>
-            <span>•••</span>
+            <Badge tone="info">Vision</Badge>
           </div>
           <div className="admin-kpi-value">{data.total_attachments}</div>
-          <div className="admin-kpi-sub">
-            <strong>Vision</strong> analyzed &amp; summarized
-          </div>
-        </div>
+          <div className="admin-kpi-sub">Analyzed &amp; summarized</div>
+        </article>
 
-        <div className="admin-card">
+        <article className="admin-card admin-kpi-card">
           <div className="admin-kpi-top">
             <span>Active Languages</span>
-            <span>•••</span>
+            <Badge tone="neutral">EN · BN</Badge>
           </div>
           <div className="admin-kpi-value">
             {Object.keys(data.languages).length}
           </div>
-          <div className="admin-kpi-sub">
-            <strong>Auto · EN · BN</strong> supported
-          </div>
-        </div>
+          <div className="admin-kpi-sub">Auto-detected &amp; explicit</div>
+        </article>
       </section>
 
       {/* Row 2: Activity Bar Chart + Language Donut Chart */}
-      <section className="admin-charts-row">
+      <section aria-label="Activity and language analytics" className="admin-charts-row">
         <div className="admin-card">
           <div className="admin-card-head">
-            <h2>Message Activity</h2>
-            <span className="admin-pill-tag">Weekly</span>
+            <div>
+              <h2>Message Activity</h2>
+              <p className="admin-card-sub">Daily prospect and consultant turns</p>
+            </div>
+            <Badge tone="neutral">Weekly</Badge>
           </div>
           <div className="admin-barchart">
             {data.daily_activity.map((point) => {
@@ -158,15 +187,22 @@ export default function AdminOverviewPage() {
                   ? 4
                   : Math.max(10, Math.round((point.messages / maxBarMessages) * 100));
               return (
-                <div className="admin-bar-col" key={point.date}>
+                <div
+                  aria-label={`${point.label}: ${point.messages} messages across ${point.conversations} conversations`}
+                  className="admin-bar-col"
+                  key={point.date}
+                  tabIndex={0}
+                >
                   <div className="admin-bar-track">
-                    <div className="admin-bar-tooltip">
+                    <div className="admin-bar-tooltip" role="tooltip">
                       <strong>{point.label}</strong>
                       <div>{point.messages} messages</div>
                       <div>{point.conversations} chats</div>
                     </div>
                     <div
-                      className="admin-bar-fill"
+                      className={`admin-bar-fill${
+                        point.messages === 0 ? ' is-empty' : ''
+                      }`}
                       style={{ height: `${pct}%` }}
                     />
                   </div>
@@ -177,20 +213,29 @@ export default function AdminOverviewPage() {
           </div>
         </div>
 
-        <div className="admin-card">
+        <div className="admin-card admin-card-flex">
           <div className="admin-card-head">
-            <h2>Language Breakdown</h2>
-            <span className="admin-pill-tag">All Chats</span>
+            <div>
+              <h2>Language Breakdown</h2>
+              <p className="admin-card-sub">Preferred conversation language</p>
+            </div>
+            <Badge tone="neutral">All Chats</Badge>
           </div>
           <div className="admin-donut-wrap">
             <div className="admin-donut-ring">
-              <svg height="152" viewBox="0 0 152 152" width="152">
+              <svg
+                aria-label={`Language breakdown across ${data.total_conversations} conversations`}
+                height="152"
+                role="img"
+                viewBox="0 0 152 152"
+                width="152"
+              >
                 <circle
                   cx="76"
                   cy="76"
                   fill="none"
                   r={radius}
-                  stroke="rgba(255,255,255,0.07)"
+                  stroke="var(--border-subtle)"
                   strokeWidth="14"
                 />
                 {data.total_conversations > 0 &&
@@ -224,12 +269,16 @@ export default function AdminOverviewPage() {
                 <div className="admin-legend-item" key={seg.key}>
                   <span className="admin-legend-label">
                     <i
+                      aria-hidden="true"
                       className="admin-legend-dot"
                       style={{ background: seg.color }}
                     />
                     {seg.label}
                   </span>
-                  <span className="admin-legend-val">{seg.count}</span>
+                  <span className="admin-legend-val">
+                    {seg.count}
+                    <small className="admin-legend-pct">{seg.pct}%</small>
+                  </span>
                 </div>
               ))}
             </div>
@@ -242,94 +291,96 @@ export default function AdminOverviewPage() {
       </section>
 
       {/* Row 3: Recent Conversations Table */}
-      <section className="admin-table-wrap">
-        <div
-          className="admin-card-head"
-          style={{ padding: '18px 20px 10px', marginBottom: 0 }}
-        >
-          <h2>Recent Conversations</h2>
-          <Link className="admin-pill-tag" href="/admin/conversations" style={{ textDecoration: 'none' }}>
+      <section aria-label="Recent conversations" className="admin-table-wrap">
+        <div className="admin-table-head">
+          <div>
+            <h2>Recent Conversations</h2>
+            <p className="admin-card-sub">Latest prospect sessions and message depth</p>
+          </div>
+          <Link className="admin-btn" href="/admin/conversations">
             All conversations →
           </Link>
         </div>
 
         {data.recent_conversations.length === 0 ? (
-          <p className="admin-empty">No conversations recorded yet.</p>
+          <div className="admin-table-empty">
+            <EmptyState
+              description="Prospect consultations will appear here once visitors start chatting."
+              title="No conversations recorded yet"
+            />
+          </div>
         ) : (
-          <table className="admin-table">
-            <thead>
-              <tr>
-                <th>ID</th>
-                <th>Conversation</th>
-                <th>Language</th>
-                <th>Images</th>
-                <th>Status</th>
-                <th>Engagement</th>
-                <th>Started</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.recent_conversations.map((conv) => {
-                const depthPct = Math.round(
-                  (conv.message_count / maxRecentMessages) * 100,
-                );
-                return (
-                  <tr key={conv.id}>
-                    <td className="admin-mono">#{conv.id.slice(0, 7)}</td>
-                    <td>
-                      <Link
-                        className="admin-link"
-                        href={`/admin/conversations/${conv.id}`}
-                      >
-                        {conv.title}
-                      </Link>
-                      {conv.last_message_preview && (
-                        <div
-                          style={{
-                            color: 'var(--ad-muted)',
-                            fontSize: '0.78rem',
-                            marginTop: 2,
-                          }}
+          <div className="admin-table-scroll">
+            <table className="admin-table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Conversation</th>
+                  <th>Language</th>
+                  <th>Images</th>
+                  <th>Status</th>
+                  <th>Engagement</th>
+                  <th>Started</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.recent_conversations.map((conv) => {
+                  const depthPct = Math.round(
+                    (conv.message_count / maxRecentMessages) * 100,
+                  );
+                  return (
+                    <tr key={conv.id}>
+                      <td className="admin-mono">#{conv.id.slice(0, 7)}</td>
+                      <td>
+                        <Link
+                          className="admin-link"
+                          href={`/admin/conversations/${conv.id}`}
                         >
-                          {conv.last_message_preview}
+                          {conv.title}
+                        </Link>
+                        {conv.last_message_preview && (
+                          <div className="admin-conv-preview">
+                            {conv.last_message_preview}
+                          </div>
+                        )}
+                      </td>
+                      <td>
+                        <Badge tone="neutral">{conv.preferred_language}</Badge>
+                      </td>
+                      <td>
+                        {conv.attachment_count > 0 ? (
+                          <Badge tone="info">{conv.attachment_count} img</Badge>
+                        ) : (
+                          <span className="admin-mono">0</span>
+                        )}
+                      </td>
+                      <td>
+                        <Badge
+                          dot
+                          tone={conv.status === 'active' ? 'success' : 'neutral'}
+                        >
+                          {conv.status}
+                        </Badge>
+                      </td>
+                      <td>
+                        <div className="admin-progress">
+                          <span className="admin-progress-bar">
+                            <i style={{ width: `${Math.max(12, depthPct)}%` }} />
+                          </span>
+                          <span className="admin-mono">
+                            {conv.message_count} msg
+                          </span>
                         </div>
-                      )}
-                    </td>
-                    <td>
-                      <span className="admin-badge">
-                        {conv.preferred_language}
-                      </span>
-                    </td>
-                    <td>
-                      {conv.attachment_count > 0 ? (
-                        <span className="admin-badge accent">
-                          {conv.attachment_count} img
-                        </span>
-                      ) : (
-                        <span className="admin-mono">0</span>
-                      )}
-                    </td>
-                    <td>
-                      <span className="admin-status-dot">{conv.status}</span>
-                    </td>
-                    <td>
-                      <div className="admin-progress">
-                        <span className="admin-progress-bar">
-                          <i style={{ width: `${Math.max(12, depthPct)}%` }} />
-                        </span>
-                        <span className="admin-mono">
-                          {conv.message_count} msg
-                        </span>
-                      </div>
-                    </td>
-                    <td className="admin-mono">
-                      {formatTimestamp(conv.created_at)}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                      </td>
+                      <td className="admin-mono">
+                        {formatTimestamp(conv.created_at)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         )}
       </section>
     </div>

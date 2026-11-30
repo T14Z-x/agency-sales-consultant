@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { FormEvent, useState } from 'react';
 
+import { AlertBanner, Button } from '../../../components/ui';
 import { AdminUser, adminFetch } from '../lib';
 
 export default function AdminLoginPage() {
@@ -38,63 +39,68 @@ export default function AdminLoginPage() {
   }
 
   return (
-    <main className="admin-login-page">
-      <form className="admin-login-card" onSubmit={handleSubmit}>
-        <div className="admin-brand" style={{ paddingBottom: 4 }}>
-          <span aria-hidden="true" className="admin-brand-mark">
+    <main className="admin-login-shell">
+      <section aria-labelledby="admin-login-title" className="admin-login-card">
+        <header className="admin-login-header">
+          <span aria-hidden="true" className="admin-login-mark">
             S
           </span>
-          <span className="admin-brand-text">
-            <strong>Sales Console</strong>
-            <small>Sign in to manage conversations</small>
-          </span>
-        </div>
+          <div className="admin-login-heading">
+            <h1 id="admin-login-title">Sales Console</h1>
+            <p>Sign in to manage conversations</p>
+          </div>
+        </header>
 
-        {error && (
-          <p className="error" role="alert">
-            {error}
-          </p>
-        )}
+        {error && <AlertBanner tone="error">{error}</AlertBanner>}
 
-        <div className="admin-field">
-          <label htmlFor="admin-email">Email</label>
-          <input
-            autoComplete="email"
-            className="admin-input"
-            id="admin-email"
-            onChange={(event) => setEmail(event.target.value)}
-            placeholder="admin@agency.local"
-            required
-            type="email"
-            value={email}
-          />
-        </div>
+        <form className="admin-login-form" onSubmit={handleSubmit}>
+          <div className="admin-field admin-login-field">
+            <label htmlFor="admin-email">Email</label>
+            <input
+              autoComplete="email"
+              className="admin-input admin-login-input"
+              disabled={submitting}
+              id="admin-email"
+              onChange={(event) => setEmail(event.target.value)}
+              placeholder="admin@agency.local"
+              required
+              type="email"
+              value={email}
+            />
+          </div>
 
-        <div className="admin-field">
-          <label htmlFor="admin-password">Password</label>
-          <input
-            autoComplete="current-password"
-            className="admin-input"
-            id="admin-password"
-            onChange={(event) => setPassword(event.target.value)}
-            required
-            type="password"
-            value={password}
-          />
-        </div>
+          <div className="admin-field admin-login-field">
+            <label htmlFor="admin-password">Password</label>
+            <input
+              autoComplete="current-password"
+              className="admin-input admin-login-input"
+              disabled={submitting}
+              id="admin-password"
+              onChange={(event) => setPassword(event.target.value)}
+              placeholder="Enter your password"
+              required
+              type="password"
+              value={password}
+            />
+          </div>
 
-        <button
-          className="admin-btn primary"
-          disabled={submitting}
-          type="submit"
-        >
-          {submitting ? 'Signing in…' : 'Sign in'}
-        </button>
+          <Button
+            className="admin-login-submit"
+            loading={submitting}
+            type="submit"
+            variant="primary"
+          >
+            {submitting ? 'Signing in…' : 'Sign in'}
+          </Button>
+        </form>
 
-        <Link className="admin-link" href="/">
-          ← Return to visitor chat
-        </Link>
-      </form>
+        <footer className="admin-login-footer">
+          <Link className="admin-login-back" href="/">
+            <span aria-hidden="true">←</span>
+            <span>Return to visitor chat</span>
+          </Link>
+        </footer>
+      </section>
     </main>
   );
 }

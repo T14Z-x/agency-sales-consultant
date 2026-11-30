@@ -5,6 +5,13 @@ import { useRouter } from 'next/navigation';
 import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 
 import {
+  AlertBanner,
+  Badge,
+  Button,
+  EmptyState,
+  PageHeader,
+} from '../../../components/ui';
+import {
   AdminApiError,
   AdminConversationList,
   adminFetch,
@@ -81,123 +88,124 @@ export default function AdminConversationsPage() {
 
   return (
     <div className="admin-container">
-      <header className="admin-header">
-        <div>
-          <h1>Conversations &amp; Images</h1>
-          <p>
-            Inspect prospect chats, uploaded designs, and AI visual summaries.
-          </p>
-        </div>
-      </header>
+      <PageHeader
+        actions={
+          data ? (
+            <Badge tone="neutral">
+              {data.items.length} conversation
+              {data.items.length === 1 ? '' : 's'}
+            </Badge>
+          ) : undefined
+        }
+        description="Inspect prospect chats, uploaded designs, and AI visual summaries."
+        title="Conversations & Images"
+      />
 
-      <form className="admin-filters" onSubmit={handleSearchSubmit}>
-        <input
-          aria-label="Search by title or conversation ID"
-          className="admin-input"
-          maxLength={100}
-          onChange={(event) => setSearch(event.target.value)}
-          placeholder="Search by title or conversation ID…"
-          value={search}
-        />
-        <select
-          aria-label="Filter by language"
-          className="admin-select"
-          onChange={(event) => setLanguage(event.target.value)}
-          value={language}
-        >
-          <option value="">All languages</option>
-          <option value="auto">Auto</option>
-          <option value="en">English</option>
-          <option value="bn">Bangla</option>
-        </select>
-        <label
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 6,
-            fontSize: '0.88rem',
-            color: 'var(--muted)',
-          }}
-        >
+      <form className="admin-filter-card" onSubmit={handleSearchSubmit}>
+        <div className="admin-filters">
+          <label className="sr-only" htmlFor="conv-search">
+            Search by title or conversation ID
+          </label>
           <input
-            checked={onlyWithImages}
-            onChange={(event) => setOnlyWithImages(event.target.checked)}
-            type="checkbox"
+            aria-label="Search by title or conversation ID"
+            className="admin-input"
+            id="conv-search"
+            maxLength={100}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder="Search by title or conversation ID…"
+            value={search}
           />
-          <span>With images only</span>
-        </label>
-        <button className="admin-btn primary" disabled={loading} type="submit">
-          Search
-        </button>
+          <label className="sr-only" htmlFor="conv-lang-filter">
+            Filter by language
+          </label>
+          <select
+            aria-label="Filter by language"
+            className="admin-select"
+            id="conv-lang-filter"
+            onChange={(event) => setLanguage(event.target.value)}
+            value={language}
+          >
+            <option value="">All languages</option>
+            <option value="auto">Auto</option>
+            <option value="en">English</option>
+            <option value="bn">Bangla</option>
+          </select>
+          <label className="admin-check-label">
+            <input
+              checked={onlyWithImages}
+              onChange={(event) => setOnlyWithImages(event.target.checked)}
+              type="checkbox"
+            />
+            <span>With images only</span>
+          </label>
+          <Button disabled={loading} type="submit" variant="primary">
+            Search
+          </Button>
+        </div>
       </form>
 
-      {error && (
-        <p className="error" role="alert">
-          {error}
-        </p>
-      )}
+      {error && <AlertBanner tone="error">{error}</AlertBanner>}
 
       <div className="admin-table-wrap">
         {loading ? (
-          <p className="admin-empty">Loading conversations…</p>
+          <p className="admin-empty" role="status">
+            Loading conversations…
+          </p>
         ) : !data || data.items.length === 0 ? (
-          <p className="admin-empty">No matching conversations found.</p>
+          <div className="admin-table-empty">
+            <EmptyState
+              description="Adjust your search query or filters to view matching prospect conversations."
+              title="No matching conversations found."
+            />
+          </div>
         ) : (
-          <table className="admin-table">
-            <thead>
-              <tr>
-                <th>Conversation</th>
-                <th>Language</th>
-                <th>Messages</th>
-                <th>Images</th>
-                <th>Started</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.items.map((conv) => (
-                <tr key={conv.id}>
-                  <td>
-                    <Link
-                      className="admin-link"
-                      href={`/admin/conversations/${conv.id}`}
-                    >
-                      {conv.title}
-                    </Link>
-                    <div className="admin-mono">{conv.id.slice(0, 12)}</div>
-                    {conv.last_message_preview && (
-                      <div
-                        style={{
-                          color: 'var(--muted)',
-                          fontSize: '0.82rem',
-                          marginTop: 4,
-                        }}
-                      >
-                        {conv.last_message_preview}
-                      </div>
-                    )}
-                  </td>
-                  <td>
-                    <span className="admin-badge">
-                      {conv.preferred_language}
-                    </span>
-                  </td>
-                  <td>{conv.message_count}</td>
-                  <td>
-                    {conv.attachment_count > 0 ? (
-                      <span className="admin-badge accent">
-                        {conv.attachment_count}
-                      </span>
-                    ) : (
-                      '0'
-                    )}
-                  </td>
-                  <td className="admin-mono">
-                    {formatTimestamp(conv.created_at)}
-                  </td>
+          <div className="admin-table-scroll">
+            <table className="admin-table">
+              <thead>
+                <tr>
+                  <th>Conversation</th>
+                  <th>Language</th>
+                  <th className="admin-num">Messages</th>
+                  <th className="admin-num">Images</th>
+                  <th>Started</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {data.items.map((conv) => (
+                  <tr key={conv.id}>
+                    <td>
+                      <Link
+                        className="admin-link"
+                        href={`/admin/conversations/${conv.id}`}
+                      >
+                        {conv.title}
+                      </Link>
+                      <div className="admin-mono">{conv.id.slice(0, 12)}</div>
+                      {conv.last_message_preview && (
+                        <div className="admin-conv-preview">
+                          {conv.last_message_preview}
+                        </div>
+                      )}
+                    </td>
+                    <td>
+                      <Badge tone="neutral">{conv.preferred_language}</Badge>
+                    </td>
+                    <td className="admin-num">{conv.message_count}</td>
+                    <td className="admin-num">
+                      {conv.attachment_count > 0 ? (
+                        <Badge tone="info">{conv.attachment_count}</Badge>
+                      ) : (
+                        '0'
+                      )}
+                    </td>
+                    <td className="admin-timestamp">
+                      {formatTimestamp(conv.created_at)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
     </div>
