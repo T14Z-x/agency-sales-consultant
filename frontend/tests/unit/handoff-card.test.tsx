@@ -37,6 +37,9 @@ describe('HandoffCard', () => {
     expect(
       screen.getByText('Share your contact details for a follow-up.'),
     ).toBeInTheDocument();
+    expect(screen.getByLabelText('Your name')).toBeInTheDocument();
+    expect(screen.getByLabelText('Email address')).toBeInTheDocument();
+    expect(screen.getByLabelText('Phone / WhatsApp')).toBeInTheDocument();
     expect(screen.getByPlaceholderText('Your name')).toBeInTheDocument();
     expect(screen.getByPlaceholderText('Email address')).toBeInTheDocument();
     expect(screen.getByPlaceholderText('Phone / WhatsApp')).toBeInTheDocument();
@@ -48,6 +51,9 @@ describe('HandoffCard', () => {
   it('renders Bangla labels when interfaceLanguage is bn', () => {
     render(<HandoffCard {...buildProps({ interfaceLanguage: 'bn' })} />);
 
+    expect(screen.getByLabelText('আপনার নাম')).toBeInTheDocument();
+    expect(screen.getByLabelText('ইমেইল')).toBeInTheDocument();
+    expect(screen.getByLabelText('ফোন / WhatsApp')).toBeInTheDocument();
     expect(screen.getByPlaceholderText('আপনার নাম')).toBeInTheDocument();
     expect(screen.getByPlaceholderText('ইমেইল')).toBeInTheDocument();
     expect(screen.getByPlaceholderText('ফোন / WhatsApp')).toBeInTheDocument();

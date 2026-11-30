@@ -84,7 +84,10 @@ export function ChatComposer({
         </p>
       )}
 
-      <form className="composer" onSubmit={onSubmit}>
+      <form
+        className={`composer${sending ? ' is-sending' : ''}`}
+        onSubmit={onSubmit}
+      >
         {selectedImage && (
           <div className="attachment">
             {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -121,13 +124,13 @@ export function ChatComposer({
           />
           <button
             aria-label={attachImageLabel}
-            className="icon-button"
+            className="icon-button composer-attach"
             disabled={sending}
             onClick={() => resolvedFileInputRef.current?.click()}
             title={attachImageLabel}
             type="button"
           >
-            <ChatIcon name="image" />
+            <ChatIcon name="image" size={19} />
           </button>
           <textarea
             aria-label={placeholder}
@@ -141,13 +144,14 @@ export function ChatComposer({
             value={input}
           />
           <button
+            aria-busy={sending || undefined}
             aria-label={sendLabel}
             className="send"
             disabled={!canSend}
             title={sendLabel}
             type="submit"
           >
-            <ChatIcon name="send" size={19} />
+            <ChatIcon name="send" size={18} />
           </button>
         </div>
       </form>

@@ -28,16 +28,15 @@ export default function WidgetPreviewPage() {
     <div
       style={{
         minHeight: '100vh',
-        background: '#f6f8f5',
-        color: '#1e2620',
-        fontFamily:
-          'Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+        background: 'var(--bg-canvas)',
+        color: 'var(--text-primary)',
+        fontFamily: 'var(--font-sans)',
       }}
     >
       <header
         style={{
-          borderBottom: '1px solid rgba(30, 38, 32, 0.1)',
-          background: '#ffffff',
+          borderBottom: '1px solid var(--border-subtle)',
+          background: 'var(--bg-surface)',
         }}
       >
         <div
@@ -52,7 +51,7 @@ export default function WidgetPreviewPage() {
             flexWrap: 'wrap',
           }}
         >
-          <strong style={{ fontSize: '1.05rem' }}>
+          <strong style={{ fontSize: '1.05rem', fontFamily: 'var(--font-display)' }}>
             Agency Studio (Preview)
           </strong>
           <nav
@@ -76,20 +75,20 @@ export default function WidgetPreviewPage() {
         <section
           style={{
             padding: '40px 28px',
-            borderRadius: 18,
-            background: '#ffffff',
-            border: '1px solid rgba(30, 38, 32, 0.1)',
+            borderRadius: 'var(--radius-xl)',
+            background: 'var(--bg-surface)',
+            border: '1px solid var(--border-subtle)',
             marginBottom: 40,
           }}
         >
           <p
             style={{
               margin: '0 0 10px',
-              fontSize: '0.82rem',
+              fontSize: '0.78rem',
               fontWeight: 600,
-              letterSpacing: '0.04em',
+              letterSpacing: '0.05em',
               textTransform: 'uppercase',
-              color: '#4a7859',
+              color: 'var(--brand-text)',
             }}
           >
             Local Widget Preview
@@ -99,6 +98,7 @@ export default function WidgetPreviewPage() {
               margin: '0 0 14px',
               fontSize: 'clamp(1.75rem, 3vw, 2.4rem)',
               lineHeight: 1.2,
+              letterSpacing: '-0.025em',
             }}
           >
             Multi-division agency capabilities, guided by a consultative assistant
@@ -107,7 +107,7 @@ export default function WidgetPreviewPage() {
             style={{
               margin: 0,
               maxWidth: 680,
-              color: '#556358',
+              color: 'var(--text-secondary)',
               fontSize: '1rem',
               lineHeight: 1.6,
             }}
@@ -127,7 +127,7 @@ export default function WidgetPreviewPage() {
             style={{
               margin: 0,
               maxWidth: 740,
-              color: '#556358',
+              color: 'var(--text-secondary)',
               lineHeight: 1.65,
             }}
           >
@@ -153,9 +153,9 @@ export default function WidgetPreviewPage() {
                 key={division.title}
                 style={{
                   padding: 20,
-                  borderRadius: 14,
-                  background: '#ffffff',
-                  border: '1px solid rgba(30, 38, 32, 0.1)',
+                  borderRadius: 'var(--radius-lg)',
+                  background: 'var(--bg-surface)',
+                  border: '1px solid var(--border-subtle)',
                 }}
               >
                 <h3 style={{ margin: '0 0 8px', fontSize: '1.02rem' }}>
@@ -164,7 +164,7 @@ export default function WidgetPreviewPage() {
                 <p
                   style={{
                     margin: 0,
-                    color: '#556358',
+                    color: 'var(--text-secondary)',
                     fontSize: '0.9rem',
                     lineHeight: 1.55,
                   }}

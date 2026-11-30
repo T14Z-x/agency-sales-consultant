@@ -160,6 +160,19 @@ export default function Home() {
   }, [lightbox]);
 
   useEffect(() => {
+    if (!showPrivacyModal) {
+      return;
+    }
+    function handleKeyDown(event: globalThis.KeyboardEvent) {
+      if (event.key === 'Escape') {
+        setShowPrivacyModal(false);
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [showPrivacyModal]);
+
+  useEffect(() => {
     if (messages.length > 0 || sending) {
       messagesEndRef.current?.scrollIntoView({
         block: 'end',
@@ -520,6 +533,7 @@ export default function Home() {
           <div aria-label="Color theme" className="theme-pill" role="group">
             <button
               aria-label={copy.switchToLight}
+              aria-pressed={theme === 'light'}
               className={theme === 'light' ? 'is-active' : ''}
               onClick={() => applyTheme('light')}
               title={copy.switchToLight}
@@ -529,6 +543,7 @@ export default function Home() {
             </button>
             <button
               aria-label={copy.switchToDark}
+              aria-pressed={theme === 'dark'}
               className={theme === 'dark' ? 'is-active' : ''}
               onClick={() => applyTheme('dark')}
               title={copy.switchToDark}
@@ -562,6 +577,18 @@ export default function Home() {
         <div className="scroll">
           {isLanding ? (
             <section className="welcome">
+              <div className="welcome-identity">
+                <span aria-hidden="true" className="welcome-identity-mark">
+                  A
+                </span>
+                <span className="welcome-identity-text">
+                  <strong>{copy.brandName}</strong>
+                  <span aria-hidden="true" className="welcome-identity-sep">
+                    ·
+                  </span>
+                  <span>{copy.agency}</span>
+                </span>
+              </div>
               <h1>{copy.greeting}</h1>
               <p className="welcome-sub">{copy.greetingSub}</p>
 
@@ -693,6 +720,7 @@ export default function Home() {
 
         {showPrivacyModal && (
           <div
+            aria-labelledby="privacy-modal-title"
             aria-modal="true"
             className="privacy-modal-backdrop"
             onClick={() => setShowPrivacyModal(false)}
@@ -700,7 +728,7 @@ export default function Home() {
           >
             <div className="privacy-modal" onClick={(e) => e.stopPropagation()}>
               <div className="privacy-modal-header">
-                <h2>
+                <h2 id="privacy-modal-title">
                   {interfaceLanguage === 'bn'
                     ? 'AI ও গোপনীয়তা বিজ্ঞপ্তি'
                     : 'AI & Privacy Notice'}

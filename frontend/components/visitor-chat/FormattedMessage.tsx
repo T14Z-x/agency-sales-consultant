@@ -81,10 +81,27 @@ export function FormattedMessage({ content }: { content: string }) {
 
   for (const rawLine of lines) {
     const line = rawLine.trimEnd();
+    const headingMatch = /^(#{2,3})\s+(.*)$/.exec(line.trim());
     const ulMatch = /^\s*[-*•]\s+(.*)$/.exec(line);
     const olMatch = /^\s*\d+\.\s+(.*)$/.exec(line);
 
-    if (ulMatch) {
+    if (headingMatch) {
+      flushParagraph();
+      flushList();
+      const level = headingMatch[1].length;
+      const headingContent = renderInlineMarkdown(headingMatch[2].trim());
+      blocks.push(
+        level === 2 ? (
+          <h3 className="message-heading" key={`h-${blocks.length}`}>
+            {headingContent}
+          </h3>
+        ) : (
+          <h4 className="message-subheading" key={`h-${blocks.length}`}>
+            {headingContent}
+          </h4>
+        ),
+      );
+    } else if (ulMatch) {
       flushParagraph();
       if (listType === 'ol') flushList();
       listType = 'ul';

@@ -62,11 +62,14 @@ export function MessageList({
             </span>
           )}
           <div className="message-body">
-            <span className="message-role">
-              {message.role === 'assistant' ? assistantLabel : userLabel}
-            </span>
+            <div className="message-meta">
+              <span className="message-role">
+                {message.role === 'assistant' ? assistantLabel : userLabel}
+              </span>
+            </div>
             {message.attachment && (
               <button
+                aria-label={`Inspect ${message.attachment.originalFilename}`}
                 className={`message-image${
                   scanningLocalImage &&
                   message.attachment.id === 'local-preview'
@@ -87,7 +90,9 @@ export function MessageList({
               </button>
             )}
             {message.role === 'assistant' ? (
-              <FormattedMessage content={message.content} />
+              <div className="message-surface">
+                <FormattedMessage content={message.content} />
+              </div>
             ) : (
               <p className="message-text">{message.content}</p>
             )}
@@ -99,7 +104,7 @@ export function MessageList({
               >
                 <ChatIcon
                   name={copiedId === message.id ? 'check' : 'copy'}
-                  size={15}
+                  size={14}
                 />
                 <span>{copiedId === message.id ? copiedLabel : copyLabel}</span>
               </button>
@@ -114,7 +119,9 @@ export function MessageList({
             A
           </span>
           <div className="message-body">
-            <span className="message-role">{assistantLabel}</span>
+            <div className="message-meta">
+              <span className="message-role">{assistantLabel}</span>
+            </div>
             <div className="working">
               <span aria-hidden="true" className="dots">
                 <i />

@@ -259,7 +259,7 @@ export function FloatingChatWidget({
 
               <button
                 aria-label={copy.talkToTeam}
-                className={styles.headerBtn}
+                className={`${styles.headerBtn} ${styles.handoffBtn}`}
                 disabled={sending}
                 onClick={() => {
                   setShowPrivacyPanel(false);
