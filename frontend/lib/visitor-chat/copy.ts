@@ -50,6 +50,10 @@ export const chatCopy = {
     sendError: 'Could not send your message. Please try again.',
     startError: 'Could not start the conversation. Please try again.',
     statusUploading: 'Uploading your image…',
+    statusWaitingInProgress:
+      'Still finishing your previous reply… Checking again shortly.',
+    inProgressTimeoutError:
+      'Your message is still being processed. Please wait a moment and try again.',
     suggestionsLabel: 'Explore our 4 studios',
     suggestions: [
       {
@@ -140,6 +144,10 @@ export const chatCopy = {
     sendError: 'বার্তা পাঠানো যায়নি। আবার চেষ্টা করুন।',
     startError: 'কথোপকথন শুরু করা যায়নি। আবার চেষ্টা করুন।',
     statusUploading: 'ছবি আপলোড হচ্ছে…',
+    statusWaitingInProgress:
+      'আপনার আগের উত্তরটি এখনো তৈরি হচ্ছে… কিছুক্ষণের মধ্যে আবার দেখা হচ্ছে।',
+    inProgressTimeoutError:
+      'আপনার বার্তাটি এখনো প্রক্রিয়াকরণ হচ্ছে। অনুগ্রহ করে একটু অপেক্ষা করে আবার চেষ্টা করুন।',
     suggestionsLabel: 'আমাদের ৪টি স্টুডিও দেখুন',
     suggestions: [
       {

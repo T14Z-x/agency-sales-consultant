@@ -156,4 +156,23 @@ describe('FloatingChatWidget', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Delete data' }));
     expect(deleteConversationData).toHaveBeenCalledTimes(1);
   });
+
+  it('displays the 409 message_in_progress waiting status consistently in the widget', () => {
+    mockedUseVisitorChat.mockReturnValue(
+      buildHookReturn({
+        conversationId: 'conv-wait',
+        messages: [
+          { id: 'u1', role: 'user', content: 'Need a SaaS dashboard' },
+        ],
+        sending: true,
+        sendStage: 'working',
+        statusText: chatCopy.en.statusWaitingInProgress,
+      }),
+    );
+
+    render(<FloatingChatWidget defaultOpen />);
+
+    const status = screen.getByRole('status');
+    expect(status).toHaveTextContent(chatCopy.en.statusWaitingInProgress);
+  });
 });

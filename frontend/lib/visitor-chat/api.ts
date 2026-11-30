@@ -131,6 +131,7 @@ export async function sendVisitorMessage(params: {
   preferredLanguage: LanguagePreference;
   attachmentId?: string | null;
   apiBaseUrl?: string;
+  signal?: AbortSignal;
 }): Promise<AssistantMessageResponse> {
   const {
     conversationId,
@@ -139,6 +140,7 @@ export async function sendVisitorMessage(params: {
     preferredLanguage,
     attachmentId = null,
     apiBaseUrl = DEFAULT_VISITOR_API_BASE_URL,
+    signal,
   } = params;
 
   const response = await fetch(
@@ -147,6 +149,7 @@ export async function sendVisitorMessage(params: {
       method: 'POST',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
+      signal,
       body: JSON.stringify({
         client_message_id: clientMessageId,
         content,
@@ -156,9 +159,10 @@ export async function sendVisitorMessage(params: {
     },
   );
   if (!response.ok) {
+    const retryAfter = response.headers.get('Retry-After');
     if (response.status === 429) {
       throw new VisitorApiError(429, 'Too many requests', {
-        retryAfter: response.headers.get('Retry-After'),
+        retryAfter,
       });
     }
     const errorBody: { detail?: string | (ApiErrorDetail & { code?: string }) } =
@@ -167,12 +171,13 @@ export async function sendVisitorMessage(params: {
       throw new VisitorApiError(
         response.status,
         errorBody.detail.message ?? '',
-        { code: errorBody.detail.code },
+        { code: errorBody.detail.code, retryAfter },
       );
     }
     throw new VisitorApiError(
       response.status,
       typeof errorBody.detail === 'string' ? errorBody.detail : '',
+      { retryAfter },
     );
   }
   return (await response.json()) as AssistantMessageResponse;

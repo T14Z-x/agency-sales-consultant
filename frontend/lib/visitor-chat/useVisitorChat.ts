@@ -29,6 +29,31 @@ export const ALLOWED_VISITOR_IMAGE_MIME_TYPES = new Set([
   'image/jpeg',
   'image/webp',
 ]);
+export const MAX_IN_PROGRESS_RETRIES = 4;
+export const DEFAULT_IN_PROGRESS_RETRY_AFTER_SECONDS = 3;
+export const MIN_IN_PROGRESS_RETRY_MS = 1000;
+export const MAX_IN_PROGRESS_RETRY_MS = 15000;
+
+export function parseRetryAfterMs(retryAfter?: string | null): number {
+  if (retryAfter) {
+    const parsedSeconds = Number(retryAfter.trim());
+    if (Number.isFinite(parsedSeconds) && parsedSeconds > 0) {
+      return Math.min(
+        MAX_IN_PROGRESS_RETRY_MS,
+        Math.max(MIN_IN_PROGRESS_RETRY_MS, Math.round(parsedSeconds * 1000)),
+      );
+    }
+  }
+  return DEFAULT_IN_PROGRESS_RETRY_AFTER_SECONDS * 1000;
+}
+
+function isMessageInProgressError(err: unknown): err is VisitorApiError {
+  return (
+    err instanceof VisitorApiError &&
+    err.status === 409 &&
+    err.code === 'message_in_progress'
+  );
+}
 
 export type UseVisitorChatOptions = {
   apiBaseUrl?: string;
@@ -54,6 +79,7 @@ export function useVisitorChat(options: UseVisitorChatOptions = {}) {
   const [sending, setSending] = useState(false);
   const [sendStage, setSendStage] = useState<SendStage>('idle');
   const [sendingWithImage, setSendingWithImage] = useState(false);
+  const [waitingForInProgress, setWaitingForInProgress] = useState(false);
   const [statusTick, setStatusTick] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
@@ -72,6 +98,10 @@ export function useVisitorChat(options: UseVisitorChatOptions = {}) {
 
   const pendingMessageId = useRef<string | null>(null);
   const pendingAttachment = useRef<MessageAttachment | null>(null);
+  const activeRunIdRef = useRef(0);
+  const retryTimerRef = useRef<number | null>(null);
+  const retryCancelRef = useRef<(() => void) | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   const latestMessage = messages[messages.length - 1]?.content ?? '';
   const interfaceLanguage = getInterfaceLanguage(
@@ -82,11 +112,51 @@ export function useVisitorChat(options: UseVisitorChatOptions = {}) {
   const canSend = !sending && input.trim().length > 0;
 
   const statusList = sendingWithImage ? copy.imageStatuses : copy.textStatuses;
-  const statusText =
-    sendStage === 'uploading'
+  const statusText = waitingForInProgress
+    ? copy.statusWaitingInProgress
+    : sendStage === 'uploading'
       ? copy.statusUploading
       : statusList[Math.min(statusTick, statusList.length - 1)];
   const scanningLocalImage = sending && sendingWithImage;
+
+  function cancelPendingSend() {
+    activeRunIdRef.current += 1;
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+    if (retryCancelRef.current !== null) {
+      const cancel = retryCancelRef.current;
+      retryCancelRef.current = null;
+      cancel();
+    }
+    if (abortControllerRef.current !== null) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+  }
+
+  function waitForRetryDelay(delayMs: number, runId: number): Promise<boolean> {
+    return new Promise((resolve) => {
+      if (activeRunIdRef.current !== runId) {
+        resolve(false);
+        return;
+      }
+      const finish = (completed: boolean) => {
+        retryTimerRef.current = null;
+        retryCancelRef.current = null;
+        resolve(completed && activeRunIdRef.current === runId);
+      };
+      retryCancelRef.current = () => finish(false);
+      retryTimerRef.current = window.setTimeout(() => finish(true), delayMs);
+    });
+  }
+
+  useEffect(() => {
+    return () => {
+      cancelPendingSend();
+    };
+  }, []);
 
   useEffect(() => {
     if (sendStage !== 'working') {
@@ -165,6 +235,12 @@ export function useVisitorChat(options: UseVisitorChatOptions = {}) {
   }
 
   async function loadConversation(id: string): Promise<boolean> {
+    cancelPendingSend();
+    setSending(false);
+    setSendStage('idle');
+    setWaitingForInProgress(false);
+    pendingMessageId.current = null;
+    pendingAttachment.current = null;
     setError(null);
     try {
       const data = await fetchVisitorConversation(id, apiBaseUrl);
@@ -259,6 +335,8 @@ export function useVisitorChat(options: UseVisitorChatOptions = {}) {
     const turnCopy = chatCopy[turnLanguage];
     const imageForTurn = selectedImage;
     const localMessageId = crypto.randomUUID();
+    const runId = activeRunIdRef.current + 1;
+    activeRunIdRef.current = runId;
 
     setMessages((current) => [
       ...current,
@@ -277,6 +355,7 @@ export function useVisitorChat(options: UseVisitorChatOptions = {}) {
     ]);
     setSending(true);
     setSendingWithImage(imageForTurn !== null);
+    setWaitingForInProgress(false);
     setSendStage(
       imageForTurn !== null && pendingAttachment.current === null
         ? 'uploading'
@@ -307,6 +386,9 @@ export function useVisitorChat(options: UseVisitorChatOptions = {}) {
           }
           throw createErr;
         }
+        if (activeRunIdRef.current !== runId) {
+          return;
+        }
         activeConversationId = conversation.id;
         setConversationId(activeConversationId);
         onConversationUsed?.(activeConversationId, content);
@@ -329,6 +411,9 @@ export function useVisitorChat(options: UseVisitorChatOptions = {}) {
           }
           throw uploadErr;
         }
+        if (activeRunIdRef.current !== runId) {
+          return;
+        }
         uploadedAttachment = {
           id: attachmentPayload.id,
           url: `${apiBaseUrl}${attachmentPayload.url}`,
@@ -341,51 +426,102 @@ export function useVisitorChat(options: UseVisitorChatOptions = {}) {
       const clientMessageId = pendingMessageId.current ?? crypto.randomUUID();
       pendingMessageId.current = clientMessageId;
       let assistantMessage;
-      try {
-        assistantMessage = await sendVisitorMessage({
-          conversationId: activeConversationId,
-          clientMessageId,
-          content,
-          preferredLanguage: languagePreference,
-          attachmentId: uploadedAttachment?.id ?? null,
-          apiBaseUrl,
-        });
-      } catch (sendErr) {
-        if (sendErr instanceof VisitorApiError) {
-          if (sendErr.status === 429) {
-            throw new Error(
-              interfaceLanguage === 'bn'
-                ? `আপনি খুব দ্রুত বার্তা পাঠাচ্ছেন। অনুগ্রহ করে ${sendErr.retryAfter ?? 'কিছু'} সেকেন্ড অপেক্ষা করে আবার চেষ্টা করুন।`
-                : `You are sending messages too quickly. Please try again in ${sendErr.retryAfter ?? 'a few'} seconds.`,
-            );
-          }
-          if (sendErr.code === 'ai_consent_withdrawn') {
-            setAiConsentWithdrawn(true);
-          }
-          throw new Error(sendErr.message || turnCopy.sendError);
+      for (let retryCount = 0; ; retryCount += 1) {
+        if (activeRunIdRef.current !== runId) {
+          return;
         }
-        throw sendErr;
+        const controller = new AbortController();
+        abortControllerRef.current = controller;
+        try {
+          assistantMessage = await sendVisitorMessage({
+            conversationId: activeConversationId,
+            clientMessageId,
+            content,
+            preferredLanguage: languagePreference,
+            attachmentId: uploadedAttachment?.id ?? null,
+            apiBaseUrl,
+            signal: controller.signal,
+          });
+          if (abortControllerRef.current === controller) {
+            abortControllerRef.current = null;
+          }
+          break;
+        } catch (sendErr) {
+          if (abortControllerRef.current === controller) {
+            abortControllerRef.current = null;
+          }
+          if (activeRunIdRef.current !== runId) {
+            return;
+          }
+          if (isMessageInProgressError(sendErr)) {
+            if (retryCount >= MAX_IN_PROGRESS_RETRIES) {
+              throw new Error(
+                sendErr.message || turnCopy.inProgressTimeoutError,
+              );
+            }
+            setWaitingForInProgress(true);
+            const delayMs = parseRetryAfterMs(sendErr.retryAfter);
+            const shouldContinue = await waitForRetryDelay(delayMs, runId);
+            if (!shouldContinue) {
+              return;
+            }
+            continue;
+          }
+          if (sendErr instanceof VisitorApiError) {
+            if (sendErr.status === 429) {
+              throw new Error(
+                interfaceLanguage === 'bn'
+                  ? `আপনি খুব দ্রুত বার্তা পাঠাচ্ছেন। অনুগ্রহ করে ${sendErr.retryAfter ?? 'কিছু'} সেকেন্ড অপেক্ষা করে আবার চেষ্টা করুন।`
+                  : `You are sending messages too quickly. Please try again in ${sendErr.retryAfter ?? 'a few'} seconds.`,
+              );
+            }
+            if (sendErr.code === 'ai_consent_withdrawn') {
+              setAiConsentWithdrawn(true);
+            }
+            throw new Error(sendErr.message || turnCopy.sendError);
+          }
+          throw sendErr;
+        }
+      }
+      if (activeRunIdRef.current !== runId) {
+        return;
       }
       pendingMessageId.current = null;
+      setWaitingForInProgress(false);
       const sentAttachment = uploadedAttachment ?? undefined;
       clearSelectedImage();
-      setMessages((current) => [
-        ...current.map((message) =>
+      const assistantId = assistantMessage.id ?? crypto.randomUUID();
+      setMessages((current) => {
+        const updated = current.map((message) =>
           message.id === localMessageId
             ? { ...message, attachment: sentAttachment }
             : message,
-        ),
-        {
-          id: crypto.randomUUID(),
-          role: 'assistant',
-          content: assistantMessage.content,
-        },
-      ]);
+        );
+        if (
+          updated.some(
+            (message) =>
+              message.role === 'assistant' && message.id === assistantId,
+          )
+        ) {
+          return updated;
+        }
+        return [
+          ...updated,
+          {
+            id: assistantId,
+            role: 'assistant',
+            content: assistantMessage.content,
+          },
+        ];
+      });
       if (assistantMessage.handoff_suggested && !handoffSubmitted) {
         setShowHandoffForm(true);
       }
       setInput('');
     } catch (requestError) {
+      if (activeRunIdRef.current !== runId) {
+        return;
+      }
       setMessages((current) =>
         current.filter((message) => message.id !== localMessageId),
       );
@@ -395,8 +531,11 @@ export function useVisitorChat(options: UseVisitorChatOptions = {}) {
           : turnCopy.genericError,
       );
     } finally {
-      setSending(false);
-      setSendStage('idle');
+      if (activeRunIdRef.current === runId) {
+        setSending(false);
+        setSendStage('idle');
+        setWaitingForInProgress(false);
+      }
     }
   }
 

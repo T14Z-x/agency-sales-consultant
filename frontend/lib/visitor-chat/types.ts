@@ -49,6 +49,7 @@ export type RecentChat = {
 };
 
 export type AssistantMessageResponse = {
+  id?: string;
   role: 'assistant';
   content: string;
   handoff_suggested?: boolean;
@@ -126,6 +127,8 @@ export type ChatCopy = {
   sendError: string;
   startError: string;
   statusUploading: string;
+  statusWaitingInProgress: string;
+  inProgressTimeoutError: string;
   suggestionsLabel: string;
   suggestions: Suggestion[];
   switchToDark: string;

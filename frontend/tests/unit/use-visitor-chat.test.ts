@@ -11,7 +11,12 @@ import {
   updateVisitorConsent,
   uploadVisitorAttachment,
 } from '@/lib/visitor-chat/api';
-import { useVisitorChat } from '@/lib/visitor-chat/useVisitorChat';
+import { chatCopy } from '@/lib/visitor-chat/copy';
+import {
+  MAX_IN_PROGRESS_RETRIES,
+  parseRetryAfterMs,
+  useVisitorChat,
+} from '@/lib/visitor-chat/useVisitorChat';
 
 vi.mock('@/lib/visitor-chat/api', async (importOriginal) => {
   const actual =
@@ -418,5 +423,333 @@ describe('useVisitorChat', () => {
     );
     expect(result.current.handoffSubmitted).toBe(true);
     expect(result.current.showHandoffForm).toBe(false);
+  });
+
+  it('retries 409 message_in_progress using Retry-After, preserves client_message_id, shows waiting copy, and avoids duplicate messages', async () => {
+    vi.useFakeTimers();
+    try {
+      mockedCreateConversation.mockResolvedValue({
+        id: 'conv-409-ok',
+        preferred_language: 'en',
+      });
+      mockedSendMessage
+        .mockRejectedValueOnce(
+          new VisitorApiError(
+            409,
+            'Your message is already being processed.',
+            { code: 'message_in_progress', retryAfter: '5' },
+          ),
+        )
+        .mockResolvedValueOnce({
+          id: 'asst-replay-1',
+          role: 'assistant',
+          content: 'Completed replayed reply.',
+        });
+
+      const { result } = renderHook(() => useVisitorChat());
+
+      act(() => {
+        result.current.setInput('Need an e-commerce store');
+      });
+
+      let submitPromise: Promise<void>;
+      act(() => {
+        submitPromise = result.current.submitMessage();
+      });
+
+      // Wait for first attempt to reject and schedule the 5s retry timer.
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(mockedSendMessage).toHaveBeenCalledTimes(1);
+      expect(result.current.sending).toBe(true);
+      expect(result.current.statusText).toBe(
+        chatCopy.en.statusWaitingInProgress,
+      );
+      expect(result.current.messages).toHaveLength(1);
+      expect(result.current.messages[0].role).toBe('user');
+
+      // Advancing 4s must NOT trigger retry yet (Retry-After: 5).
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(mockedSendMessage).toHaveBeenCalledTimes(1);
+
+      // Advancing the final 1s triggers the retry with the exact same client_message_id.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+        await submitPromise!;
+      });
+
+      expect(mockedSendMessage).toHaveBeenCalledTimes(2);
+      expect(mockedSendMessage.mock.calls[1][0].clientMessageId).toBe(
+        mockedSendMessage.mock.calls[0][0].clientMessageId,
+      );
+      expect(result.current.sending).toBe(false);
+      expect(result.current.error).toBeNull();
+      expect(result.current.messages).toHaveLength(2);
+      expect(result.current.messages[0]).toMatchObject({
+        role: 'user',
+        content: 'Need an e-commerce store',
+      });
+      expect(result.current.messages[1]).toEqual({
+        id: 'asst-replay-1',
+        role: 'assistant',
+        content: 'Completed replayed reply.',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('deduplicates replayed assistant reply if already present in messages', async () => {
+    mockedFetchConversation.mockResolvedValue({
+      id: 'conv-dedupe',
+      preferred_language: 'en',
+      messages: [
+        { id: 'asst-existing', role: 'assistant', content: 'Already shown.' },
+      ],
+    });
+    mockedSendMessage.mockResolvedValue({
+      id: 'asst-existing',
+      role: 'assistant',
+      content: 'Already shown.',
+    });
+
+    const { result } = renderHook(() => useVisitorChat());
+    await act(async () => {
+      await result.current.loadConversation('conv-dedupe');
+    });
+
+    act(() => {
+      result.current.setInput('Retry turn');
+    });
+    await act(async () => {
+      await result.current.submitMessage();
+    });
+
+    const assistantMsgs = result.current.messages.filter(
+      (m) => m.role === 'assistant',
+    );
+    expect(assistantMsgs).toHaveLength(1);
+    expect(assistantMsgs[0].id).toBe('asst-existing');
+  });
+
+  it('stops retrying 409 message_in_progress after MAX_IN_PROGRESS_RETRIES and preserves client_message_id', async () => {
+    vi.useFakeTimers();
+    try {
+      mockedCreateConversation.mockResolvedValue({
+        id: 'conv-409-bounded',
+        preferred_language: 'en',
+      });
+      mockedSendMessage.mockRejectedValue(
+        new VisitorApiError(409, 'Still processing your message.', {
+          code: 'message_in_progress',
+          retryAfter: '2',
+        }),
+      );
+
+      const { result } = renderHook(() => useVisitorChat());
+      act(() => {
+        result.current.setInput('Still busy');
+      });
+
+      let submitPromise: Promise<void>;
+      act(() => {
+        submitPromise = result.current.submitMessage();
+      });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000 * (MAX_IN_PROGRESS_RETRIES + 2));
+        await submitPromise!;
+      });
+
+      expect(mockedSendMessage).toHaveBeenCalledTimes(
+        MAX_IN_PROGRESS_RETRIES + 1,
+      );
+      const firstId = mockedSendMessage.mock.calls[0][0].clientMessageId;
+      for (const call of mockedSendMessage.mock.calls) {
+        expect(call[0].clientMessageId).toBe(firstId);
+      }
+      expect(result.current.sending).toBe(false);
+      expect(result.current.messages).toEqual([]);
+      expect(result.current.error).toBe('Still processing your message.');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not retry unrelated 409 or permanent 401/403/422/503 errors', async () => {
+    mockedCreateConversation.mockResolvedValue({
+      id: 'conv-no-retry',
+      preferred_language: 'en',
+    });
+
+    const nonRetryableErrors = [
+      new VisitorApiError(409, 'Duplicate client message ID'),
+      new VisitorApiError(409, 'Superseded attempt', {
+        code: 'message_superseded',
+      }),
+      new VisitorApiError(401, 'Session expired'),
+      new VisitorApiError(403, 'AI consent withdrawn', {
+        code: 'ai_consent_withdrawn',
+      }),
+      new VisitorApiError(422, 'Validation failed'),
+      new VisitorApiError(503, 'AI spending cap reached'),
+    ];
+
+    const { result } = renderHook(() => useVisitorChat());
+    for (const apiErr of nonRetryableErrors) {
+      mockedSendMessage.mockClear();
+      mockedSendMessage.mockRejectedValueOnce(apiErr);
+
+      act(() => {
+        result.current.setInput(`Message for ${apiErr.status}`);
+      });
+      await act(async () => {
+        await result.current.submitMessage();
+      });
+
+      expect(mockedSendMessage).toHaveBeenCalledTimes(1);
+      expect(result.current.error).toBe(apiErr.message);
+      expect(result.current.sending).toBe(false);
+    }
+  });
+
+  it('cleans up pending retry timer on unmount and on conversation switch', async () => {
+    vi.useFakeTimers();
+    try {
+      mockedCreateConversation.mockResolvedValue({
+        id: 'conv-cleanup-1',
+        preferred_language: 'en',
+      });
+      mockedSendMessage.mockRejectedValue(
+        new VisitorApiError(409, 'Processing', {
+          code: 'message_in_progress',
+          retryAfter: '3',
+        }),
+      );
+
+      // 1) Unmount cancels scheduled retry timer.
+      const { result: r1, unmount } = renderHook(() => useVisitorChat());
+      act(() => {
+        r1.current.setInput('Will unmount');
+      });
+      act(() => {
+        void r1.current.submitMessage();
+      });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(mockedSendMessage).toHaveBeenCalledTimes(1);
+
+      unmount();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10000);
+      });
+      expect(mockedSendMessage).toHaveBeenCalledTimes(1);
+
+      // 2) Switching conversation cancels scheduled retry timer and resets state.
+      mockedSendMessage.mockClear();
+      mockedFetchConversation.mockResolvedValue({
+        id: 'conv-other',
+        preferred_language: 'en',
+        messages: [{ id: 'm-other', role: 'assistant', content: 'Other chat' }],
+      });
+
+      const { result: r2 } = renderHook(() => useVisitorChat());
+      act(() => {
+        r2.current.setInput('Will switch conversation');
+      });
+      act(() => {
+        void r2.current.submitMessage();
+      });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(mockedSendMessage).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await r2.current.loadConversation('conv-other');
+      });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10000);
+      });
+      expect(mockedSendMessage).toHaveBeenCalledTimes(1);
+      expect(r2.current.conversationId).toBe('conv-other');
+      expect(r2.current.sending).toBe(false);
+      expect(r2.current.messages).toEqual([
+        {
+          id: 'm-other',
+          role: 'assistant',
+          content: 'Other chat',
+          attachment: undefined,
+        },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('parses Retry-After seconds safely with sensible bounds and default', () => {
+    expect(parseRetryAfterMs('3')).toBe(3000);
+    expect(parseRetryAfterMs('0.2')).toBe(1000);
+    expect(parseRetryAfterMs('60')).toBe(15000);
+    expect(parseRetryAfterMs(null)).toBe(3000);
+    expect(parseRetryAfterMs('invalid')).toBe(3000);
+  });
+
+  it('sendVisitorMessage preserves Retry-After and code on HTTP 409 message_in_progress', async () => {
+    const actualApi = await vi.importActual<
+      typeof import('@/lib/visitor-chat/api')
+    >('@/lib/visitor-chat/api');
+    const fetchSpy = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          detail: {
+            code: 'message_in_progress',
+            message: 'Your message is already being processed.',
+          },
+        }),
+        {
+          status: 409,
+          headers: {
+            'Content-Type': 'application/json',
+            'Retry-After': '3',
+          },
+        },
+      ),
+    );
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const controller = new AbortController();
+    await expect(
+      actualApi.sendVisitorMessage({
+        conversationId: 'conv-api-409',
+        clientMessageId: 'cid-409',
+        content: 'Hello',
+        preferredLanguage: 'en',
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      code: 'message_in_progress',
+      retryAfter: '3',
+      message: 'Your message is already being processed.',
+    });
+
+    expect(fetchSpy).toHaveBeenCalledWith(
+      expect.stringContaining('/api/conversations/conv-api-409/messages'),
+      expect.objectContaining({ signal: controller.signal }),
+    );
   });
 });
