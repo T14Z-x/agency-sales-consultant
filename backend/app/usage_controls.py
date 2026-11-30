@@ -17,6 +17,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.config import settings
+from app.database import isolated_session
 from app.models import AIUsageLog, AppSetting
 
 KEY_BUDGET_GUARD = "ai_budget_guard"
@@ -201,52 +202,59 @@ def verify_ai_available(
     *,
     visitor_session_id: str | None = None,
 ) -> SpendingSettingsSnapshot:
-    """Fail-closed pre-flight check for pause state, valid pricing, and caps."""
+    """Fail-closed pre-flight check for pause state, valid pricing, and caps.
+
+    Runs in an isolated short-lived transaction and always commits (on success)
+    or rolls back (on error) before returning so ``ai_budget_guard`` is never
+    left locked across downstream calls.
+    """
     now = datetime.now(timezone.utc)
     day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     month_start = day_start.replace(day=1)
 
-    _acquire_budget_guard_lock(db)
-    snapshot = get_spending_settings(db)
+    with isolated_session(db) as usage_db:
+        _acquire_budget_guard_lock(usage_db)
+        snapshot = get_spending_settings(usage_db)
 
-    if snapshot.paused:
-        db.rollback()
-        raise AISpendingPausedError("AI consultant is temporarily paused.")
+        if snapshot.paused:
+            usage_db.rollback()
+            raise AISpendingPausedError("AI consultant is temporarily paused.")
 
-    if settings.ai_spending_protection_enabled and not snapshot.pricing.configured:
-        db.rollback()
-        raise AIPricingUnconfiguredError(
-            snapshot.pricing.reason or "AI token pricing is not configured."
-        )
-
-    _reconcile_expired_reservations(db, now)
-
-    if visitor_session_id is not None and settings.ai_max_calls_per_session_per_day > 0:
-        session_calls = int(
-            db.scalar(
-                select(func.count(AIUsageLog.id)).where(
-                    AIUsageLog.visitor_session_id == visitor_session_id,
-                    AIUsageLog.created_at >= day_start,
-                    AIUsageLog.status.in_(("pending", "completed")),
-                )
+        if settings.ai_spending_protection_enabled and not snapshot.pricing.configured:
+            usage_db.rollback()
+            raise AIPricingUnconfiguredError(
+                snapshot.pricing.reason or "AI token pricing is not configured."
             )
-            or 0
-        )
-        if session_calls >= settings.ai_max_calls_per_session_per_day:
-            db.rollback()
-            raise AISpendingLimitError("Daily session AI limit reached.")
 
-    if settings.ai_spending_protection_enabled:
-        daily_spend = _sum_spend_since(db, day_start)
-        monthly_spend = _sum_spend_since(db, month_start)
-        if daily_spend >= snapshot.daily_cap_usd:
-            db.rollback()
-            raise AISpendingLimitError("Daily AI spending cap reached.")
-        if monthly_spend >= snapshot.monthly_cap_usd:
-            db.rollback()
-            raise AISpendingLimitError("Monthly AI spending cap reached.")
+        _reconcile_expired_reservations(usage_db, now)
 
-    return snapshot
+        if visitor_session_id is not None and settings.ai_max_calls_per_session_per_day > 0:
+            session_calls = int(
+                usage_db.scalar(
+                    select(func.count(AIUsageLog.id)).where(
+                        AIUsageLog.visitor_session_id == visitor_session_id,
+                        AIUsageLog.created_at >= day_start,
+                        AIUsageLog.status.in_(("pending", "completed")),
+                    )
+                )
+                or 0
+            )
+            if session_calls >= settings.ai_max_calls_per_session_per_day:
+                usage_db.rollback()
+                raise AISpendingLimitError("Daily session AI limit reached.")
+
+        if settings.ai_spending_protection_enabled:
+            daily_spend = _sum_spend_since(usage_db, day_start)
+            monthly_spend = _sum_spend_since(usage_db, month_start)
+            if daily_spend >= snapshot.daily_cap_usd:
+                usage_db.rollback()
+                raise AISpendingLimitError("Daily AI spending cap reached.")
+            if monthly_spend >= snapshot.monthly_cap_usd:
+                usage_db.rollback()
+                raise AISpendingLimitError("Monthly AI spending cap reached.")
+
+        usage_db.commit()
+        return snapshot
 
 
 def reserve_ai_budget(
@@ -263,69 +271,70 @@ def reserve_ai_budget(
     day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     month_start = day_start.replace(day=1)
 
-    _acquire_budget_guard_lock(db)
-    snapshot = get_spending_settings(db)
+    with isolated_session(db) as usage_db:
+        _acquire_budget_guard_lock(usage_db)
+        snapshot = get_spending_settings(usage_db)
 
-    if snapshot.paused:
-        db.rollback()
-        raise AISpendingPausedError("AI consultant is temporarily paused.")
+        if snapshot.paused:
+            usage_db.rollback()
+            raise AISpendingPausedError("AI consultant is temporarily paused.")
 
-    if settings.ai_spending_protection_enabled and not snapshot.pricing.configured:
-        db.rollback()
-        raise AIPricingUnconfiguredError(
-            snapshot.pricing.reason or "AI token pricing is not configured."
-        )
-
-    _reconcile_expired_reservations(db, now)
-
-    if visitor_session_id is not None and settings.ai_max_calls_per_session_per_day > 0:
-        session_calls = int(
-            db.scalar(
-                select(func.count(AIUsageLog.id)).where(
-                    AIUsageLog.visitor_session_id == visitor_session_id,
-                    AIUsageLog.created_at >= day_start,
-                    AIUsageLog.status.in_(("pending", "completed")),
-                )
+        if settings.ai_spending_protection_enabled and not snapshot.pricing.configured:
+            usage_db.rollback()
+            raise AIPricingUnconfiguredError(
+                snapshot.pricing.reason or "AI token pricing is not configured."
             )
-            or 0
+
+        _reconcile_expired_reservations(usage_db, now)
+
+        if visitor_session_id is not None and settings.ai_max_calls_per_session_per_day > 0:
+            session_calls = int(
+                usage_db.scalar(
+                    select(func.count(AIUsageLog.id)).where(
+                        AIUsageLog.visitor_session_id == visitor_session_id,
+                        AIUsageLog.created_at >= day_start,
+                        AIUsageLog.status.in_(("pending", "completed")),
+                    )
+                )
+                or 0
+            )
+            if session_calls >= settings.ai_max_calls_per_session_per_day:
+                usage_db.rollback()
+                raise AISpendingLimitError("Daily session AI limit reached.")
+
+        reserved_cost = (
+            compute_cost_usd(estimated_input_tokens, max_output_tokens, snapshot.pricing)
+            or 0.0
         )
-        if session_calls >= settings.ai_max_calls_per_session_per_day:
-            db.rollback()
-            raise AISpendingLimitError("Daily session AI limit reached.")
 
-    reserved_cost = (
-        compute_cost_usd(estimated_input_tokens, max_output_tokens, snapshot.pricing)
-        or 0.0
-    )
+        if settings.ai_spending_protection_enabled:
+            daily_spend = _sum_spend_since(usage_db, day_start)
+            monthly_spend = _sum_spend_since(usage_db, month_start)
+            if daily_spend + reserved_cost > snapshot.daily_cap_usd:
+                usage_db.rollback()
+                raise AISpendingLimitError("Daily AI spending cap reached.")
+            if monthly_spend + reserved_cost > snapshot.monthly_cap_usd:
+                usage_db.rollback()
+                raise AISpendingLimitError("Monthly AI spending cap reached.")
 
-    if settings.ai_spending_protection_enabled:
-        daily_spend = _sum_spend_since(db, day_start)
-        monthly_spend = _sum_spend_since(db, month_start)
-        if daily_spend + reserved_cost > snapshot.daily_cap_usd:
-            db.rollback()
-            raise AISpendingLimitError("Daily AI spending cap reached.")
-        if monthly_spend + reserved_cost > snapshot.monthly_cap_usd:
-            db.rollback()
-            raise AISpendingLimitError("Monthly AI spending cap reached.")
-
-    lease_seconds = max(settings.ai_reservation_lease_seconds, settings.llm_timeout_seconds + 30)
-    usage_id = uuid.uuid4().hex
-    db.add(
-        AIUsageLog(
-            id=usage_id,
-            conversation_id=conversation_id,
-            visitor_session_id=visitor_session_id,
-            operation=operation,
-            provider=settings.llm_provider,
-            model=settings.llm_model,
-            status="pending",
-            reserved_cost_usd=Decimal(f"{reserved_cost:.6f}"),
-            lease_expires_at=now + timedelta(seconds=lease_seconds),
-            created_at=now,
+        lease_seconds = max(settings.ai_reservation_lease_seconds, settings.llm_timeout_seconds + 30)
+        usage_id = uuid.uuid4().hex
+        usage_db.add(
+            AIUsageLog(
+                id=usage_id,
+                conversation_id=conversation_id,
+                visitor_session_id=visitor_session_id,
+                operation=operation,
+                provider=settings.llm_provider,
+                model=settings.llm_model,
+                status="pending",
+                reserved_cost_usd=Decimal(f"{reserved_cost:.6f}"),
+                lease_expires_at=now + timedelta(seconds=lease_seconds),
+                created_at=now,
+            )
         )
-    )
-    db.commit()
-    return usage_id, snapshot.pricing
+        usage_db.commit()
+        return usage_id, snapshot.pricing
 
 
 def complete_ai_usage(
@@ -342,39 +351,40 @@ def complete_ai_usage(
     estimated_cost: Decimal | None = None
     error_code: str | None = None
 
-    if input_tokens is not None or output_tokens is not None:
-        in_tok = input_tokens or 0
-        out_tok = output_tokens or 0
-        if total_tokens is not None and total_tokens > (in_tok + out_tok):
-            out_tok = max(out_tok, total_tokens - in_tok)
-        computed = compute_cost_usd(in_tok, out_tok, pricing)
-        if computed is not None:
-            estimated_cost = Decimal(f"{computed:.6f}")
-    else:
-        # Provider omitted usage metadata: retain conservative reserved cost
-        # and flag for admin review instead of treating the call as $0.00.
-        existing = db.get(AIUsageLog, usage_id)
-        if existing is not None:
-            estimated_cost = existing.reserved_cost_usd
-        error_code = "usage_metadata_missing"
+    with isolated_session(db) as usage_db:
+        if input_tokens is not None or output_tokens is not None:
+            in_tok = input_tokens or 0
+            out_tok = output_tokens or 0
+            if total_tokens is not None and total_tokens > (in_tok + out_tok):
+                out_tok = max(out_tok, total_tokens - in_tok)
+            computed = compute_cost_usd(in_tok, out_tok, pricing)
+            if computed is not None:
+                estimated_cost = Decimal(f"{computed:.6f}")
+        else:
+            # Provider omitted usage metadata: retain conservative reserved cost
+            # and flag for admin review instead of treating the call as $0.00.
+            existing = usage_db.get(AIUsageLog, usage_id)
+            if existing is not None:
+                estimated_cost = existing.reserved_cost_usd
+            error_code = "usage_metadata_missing"
 
-    db.execute(
-        update(AIUsageLog)
-        .where(AIUsageLog.id == usage_id)
-        .values(
-            status="completed",
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            total_tokens=total_tokens,
-            estimated_cost_usd=estimated_cost,
-            reserved_cost_usd=Decimal("0"),
-            error_code=error_code,
-            latency_ms=latency_ms,
-            completed_at=now,
+        usage_db.execute(
+            update(AIUsageLog)
+            .where(AIUsageLog.id == usage_id)
+            .values(
+                status="completed",
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                total_tokens=total_tokens,
+                estimated_cost_usd=estimated_cost,
+                reserved_cost_usd=Decimal("0"),
+                error_code=error_code,
+                latency_ms=latency_ms,
+                completed_at=now,
+            )
+            .execution_options(synchronize_session=False)
         )
-        .execution_options(synchronize_session=False)
-    )
-    db.commit()
+        usage_db.commit()
 
 
 def fail_ai_usage(
@@ -385,16 +395,17 @@ def fail_ai_usage(
     latency_ms: int,
 ) -> None:
     now = datetime.now(timezone.utc)
-    db.execute(
-        update(AIUsageLog)
-        .where(AIUsageLog.id == usage_id)
-        .values(
-            status="failed",
-            error_code=error_code[:64],
-            reserved_cost_usd=Decimal("0"),
-            latency_ms=latency_ms,
-            completed_at=now,
+    with isolated_session(db) as usage_db:
+        usage_db.execute(
+            update(AIUsageLog)
+            .where(AIUsageLog.id == usage_id)
+            .values(
+                status="failed",
+                error_code=error_code[:64],
+                reserved_cost_usd=Decimal("0"),
+                latency_ms=latency_ms,
+                completed_at=now,
+            )
+            .execution_options(synchronize_session=False)
         )
-        .execution_options(synchronize_session=False)
-    )
-    db.commit()
+        usage_db.commit()

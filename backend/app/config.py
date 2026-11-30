@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -13,7 +14,7 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_base_url: str = ""
     llm_temperature: float = 0.2
-    llm_timeout_seconds: int = 30
+    llm_timeout_seconds: int = Field(default=30, ge=5, le=120)
     llm_prompt_style: str = "human"
     upload_dir: str = str(Path(__file__).resolve().parents[2] / "uploads")
     max_upload_bytes: int = 5 * 1024 * 1024
@@ -53,6 +54,7 @@ class Settings(BaseSettings):
     ai_max_output_tokens_vision: int = 600
     ai_max_output_tokens_extract: int = 500
     ai_reservation_lease_seconds: int = 120
+    message_processing_lease_seconds: int = Field(default=120, ge=30, le=600)
 
     # Privacy, consent & data retention (M4.3)
     privacy_policy_version: str = "privacy_policy_v1"

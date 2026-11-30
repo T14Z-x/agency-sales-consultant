@@ -86,6 +86,20 @@ class Message(Base):
             "sequence_no",
             name="uq_messages_conversation_sequence",
         ),
+        Index(
+            "uq_messages_reply_to_message_id",
+            "reply_to_message_id",
+            unique=True,
+            sqlite_where=text("reply_to_message_id IS NOT NULL"),
+            postgresql_where=text("reply_to_message_id IS NOT NULL"),
+        ),
+        Index(
+            "ix_messages_processing_status_lease",
+            "processing_status",
+            "processing_lease_expires_at",
+            sqlite_where=text("processing_status = 'in_progress'"),
+            postgresql_where=text("processing_status = 'in_progress'"),
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, index=True)
@@ -93,6 +107,24 @@ class Message(Base):
     sequence_no: Mapped[int] = mapped_column(Integer, nullable=False)
     role: Mapped[str] = mapped_column(String(32), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
+    reply_to_message_id: Mapped[Optional[str]] = mapped_column(
+        ForeignKey("messages.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    processing_status: Mapped[str] = mapped_column(
+        String(16),
+        default="completed",
+        server_default="completed",
+        nullable=False,
+    )
+    processing_lease_expires_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    processing_lease_token: Mapped[Optional[str]] = mapped_column(
+        String(64),
+        nullable=True,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),

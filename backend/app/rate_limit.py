@@ -18,6 +18,7 @@ from sqlalchemy import delete, text
 from sqlalchemy.orm import Session
 
 from app.config import settings
+from app.database import isolated_session
 from app.models import RateLimitCounter, RateLimitEvent
 
 
@@ -84,28 +85,29 @@ def enforce_rate_limit(
         RETURNING hit_count
         """
     )
-    hit_count = db.execute(
-        stmt,
-        {"bucket_key": bucket_key, "window_expires_at": window_expires_at},
-    ).scalar_one()
+    with isolated_session(db) as rl_db:
+        hit_count = rl_db.execute(
+            stmt,
+            {"bucket_key": bucket_key, "window_expires_at": window_expires_at},
+        ).scalar_one()
 
-    if int(hit_count) > limit:
-        db.add(
-            RateLimitEvent(
-                id=uuid.uuid4().hex,
-                endpoint=endpoint,
-                scope_type=scope_type,
-                created_at=datetime.now(timezone.utc),
+        if int(hit_count) > limit:
+            rl_db.add(
+                RateLimitEvent(
+                    id=uuid.uuid4().hex,
+                    endpoint=endpoint,
+                    scope_type=scope_type,
+                    created_at=datetime.now(timezone.utc),
+                )
             )
-        )
-        db.commit()
-        raise HTTPException(
-            status_code=429,
-            detail=f"Too many requests. Please try again in {retry_after} seconds.",
-            headers={"Retry-After": str(retry_after)},
-        )
+            rl_db.commit()
+            raise HTTPException(
+                status_code=429,
+                detail=f"Too many requests. Please try again in {retry_after} seconds.",
+                headers={"Retry-After": str(retry_after)},
+            )
 
-    if random.random() < 0.05:
-        cleanup_expired_rate_limit_counters(db)
+        if random.random() < 0.05:
+            cleanup_expired_rate_limit_counters(rl_db)
 
-    db.commit()
+        rl_db.commit()

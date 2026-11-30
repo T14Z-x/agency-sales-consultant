@@ -1,25 +1,30 @@
 import inspect
 import logging
+import secrets
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from time import perf_counter
 from typing import Literal
 
 from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
 
 from app.admin_auth import allowed_origins_list
 from app.admin_routes import router as admin_router
 from app.config import settings
-from app.database import database_is_available, get_db
+from app.database import database_is_available, get_db, isolated_session
 from app.llm_adapter import (
+    EXTRACT_HTTP_RETRY_ATTEMPTS,
+    EXTRACT_MAX_TIMEOUT_SECONDS,
     ImageInput,
+    MAX_REPLY_ATTEMPTS,
     ModelConfigurationError,
     ModelProviderError,
     ProviderUsageTracker,
+    REPLY_HTTP_RETRY_ATTEMPTS,
     RepeatedReplyError,
     extract_profile_facts,
     generate_reply,
@@ -82,6 +87,8 @@ from app.storage import (
     save_image,
 )
 from app.url_audit import (
+    AUDIT_TIMEOUT_SECONDS,
+    MAX_REDIRECTS,
     audit_website_url,
     extract_first_url,
     format_audit_for_sales_context,
@@ -98,6 +105,154 @@ from app.visitor_auth import (
 logger = logging.getLogger(__name__)
 MAX_CONTEXT_MESSAGES = 12
 UPLOAD_CHUNK_SIZE = 64 * 1024
+MIN_MESSAGE_LEASE_SECONDS = 30
+MAX_MESSAGE_LEASE_SECONDS = 600
+IN_PROGRESS_RETRY_AFTER_SECONDS = 3
+PROCESSING_OVERHEAD_SECONDS = 30
+REPLY_BACKOFF_BUFFER_SECONDS = 2
+EXTRACT_BACKOFF_BUFFER_SECONDS = 1
+
+
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _worst_case_processing_seconds(llm_timeout_seconds: int | None = None) -> int:
+    """Compute the full worst-case synchronous turn duration across all stages.
+
+    Includes profile extraction (with HTTP retries + backoff), live URL audit
+    (including redirect hops), reply/vision generation (outer repeat-repair
+    attempts x inner HTTP retries + backoff), and local processing overhead.
+    """
+    timeout = (
+        settings.llm_timeout_seconds
+        if llm_timeout_seconds is None
+        else llm_timeout_seconds
+    )
+    extract_timeout = min(timeout, EXTRACT_MAX_TIMEOUT_SECONDS)
+    extract_max = (
+        EXTRACT_HTTP_RETRY_ATTEMPTS * extract_timeout + EXTRACT_BACKOFF_BUFFER_SECONDS
+    )
+    url_audit_max = int((MAX_REDIRECTS + 1) * AUDIT_TIMEOUT_SECONDS)
+    reply_max = MAX_REPLY_ATTEMPTS * (
+        REPLY_HTTP_RETRY_ATTEMPTS * timeout + REPLY_BACKOFF_BUFFER_SECONDS
+    )
+    return extract_max + url_audit_max + reply_max + PROCESSING_OVERHEAD_SECONDS
+
+
+def _effective_message_lease_seconds() -> int:
+    """Return a bounded lease guaranteed to exceed the worst-case request duration.
+
+    Never silently caps below ``_worst_case_processing_seconds()``. With
+    ``llm_timeout_seconds`` validated to [5, 120], the worst-case duration is
+    at most 565s (strictly within the 600s upper bound).
+    """
+    configured = max(
+        MIN_MESSAGE_LEASE_SECONDS,
+        min(MAX_MESSAGE_LEASE_SECONDS, settings.message_processing_lease_seconds),
+    )
+    required_floor = _worst_case_processing_seconds()
+    if required_floor > MAX_MESSAGE_LEASE_SECONDS:
+        return required_floor
+    return max(configured, required_floor)
+
+
+def _find_existing_reply(
+    db: Session,
+    *,
+    conversation_id: str,
+    user_message: MessageRecord,
+) -> MessageRecord | None:
+    linked_reply = db.scalar(
+        select(MessageRecord).where(
+            MessageRecord.reply_to_message_id == user_message.id,
+            MessageRecord.role == "assistant",
+        )
+    )
+    if linked_reply is not None:
+        return linked_reply
+    # Historical fallback for pre-migration-017 rows where reply_to_message_id is NULL.
+    return db.scalar(
+        select(MessageRecord).where(
+            MessageRecord.conversation_id == conversation_id,
+            MessageRecord.sequence_no == user_message.sequence_no + 1,
+            MessageRecord.role == "assistant",
+            MessageRecord.reply_to_message_id.is_(None),
+        )
+    )
+
+
+def _renew_message_lease(
+    db: Session,
+    *,
+    message_id: str,
+    lease_token: str,
+) -> bool:
+    """Extend the processing lease only if this worker still owns the fencing token."""
+    new_expiry = datetime.now(timezone.utc) + timedelta(
+        seconds=_effective_message_lease_seconds()
+    )
+    with isolated_session(db) as lease_db:
+        result = lease_db.execute(
+            update(MessageRecord)
+            .where(
+                MessageRecord.id == message_id,
+                MessageRecord.processing_status == "in_progress",
+                MessageRecord.processing_lease_token == lease_token,
+            )
+            .values(processing_lease_expires_at=new_expiry)
+            .execution_options(synchronize_session=False)
+        )
+        lease_db.commit()
+        return int(result.rowcount or 0) == 1
+
+
+def _release_message_lease_failed(
+    db: Session,
+    *,
+    message_id: str,
+    lease_token: str,
+) -> bool:
+    """Mark a turn failed and clear its lease only if lease_token still matches."""
+    with isolated_session(db) as lease_db:
+        result = lease_db.execute(
+            update(MessageRecord)
+            .where(
+                MessageRecord.id == message_id,
+                MessageRecord.processing_status == "in_progress",
+                MessageRecord.processing_lease_token == lease_token,
+            )
+            .values(
+                processing_status="failed",
+                processing_lease_expires_at=None,
+                processing_lease_token=None,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        lease_db.commit()
+        return int(result.rowcount or 0) == 1
+
+
+def _require_active_lease(
+    db: Session,
+    *,
+    message_id: str,
+    lease_token: str,
+    trace: list[ProcessingStep],
+) -> None:
+    if not _renew_message_lease(db, message_id=message_id, lease_token=lease_token):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                **_trace_error(
+                    "This message is already being handled by a newer processing attempt.",
+                    trace,
+                ),
+                "code": "message_superseded",
+            },
+        )
 
 app = FastAPI(
     title="AI Sales Consultant API",
@@ -487,12 +642,15 @@ def send_message(
         "FastAPI validated the incoming message.",
     )
     step_started = perf_counter()
-    conversation = require_owned_conversation(
+    # Check ownership without locking first so 404 still precedes 429 rate limiting,
+    # then end the read-only transaction before isolated rate-limit commits.
+    require_owned_conversation(
         conversation_id,
         visitor_session,
         db,
-        for_update=True,
+        for_update=False,
     )
+    db.rollback()
     enforce_rate_limit(
         db,
         endpoint="messages_send",
@@ -509,6 +667,13 @@ def send_message(
         limit=settings.rl_message_ip_limit,
         window_seconds=settings.rl_message_window_seconds,
     )
+    # Step B: Claim the turn under a short conversation row lock (released before AI/HTTP).
+    conversation = require_owned_conversation(
+        conversation_id,
+        visitor_session,
+        db,
+        for_update=True,
+    )
     _record_processing_step(
         trace,
         "conversation_loaded",
@@ -517,6 +682,10 @@ def send_message(
     )
 
     step_started = perf_counter()
+    now = datetime.now(timezone.utc)
+    lease_token = secrets.token_urlsafe(32)
+    lease_expires_at = now + timedelta(seconds=_effective_message_lease_seconds())
+
     user_message = db.execute(
         select(MessageRecord)
         .options(selectinload(MessageRecord.attachment))
@@ -532,13 +701,12 @@ def send_message(
             or user_message.content != payload.content
             or existing_attachment_id != payload.attachment_id
         ):
+            db.rollback()
             raise HTTPException(status_code=409, detail="Duplicate client message ID")
-        previous_reply = db.scalar(
-            select(MessageRecord).where(
-                MessageRecord.conversation_id == conversation_id,
-                MessageRecord.sequence_no == user_message.sequence_no + 1,
-                MessageRecord.role == "assistant",
-            )
+        previous_reply = _find_existing_reply(
+            db,
+            conversation_id=conversation_id,
+            user_message=user_message,
         )
         if previous_reply is not None:
             _record_processing_step(
@@ -548,9 +716,34 @@ def send_message(
                 status="replayed",
                 started_at=step_started,
             )
-            return MessageResponse.model_validate(
+            replayed = MessageResponse.model_validate(
                 _serialize_message(previous_reply)
             ).model_copy(update={"processing_trace": trace})
+            db.rollback()
+            return replayed
+
+        if (
+            user_message.processing_status == "in_progress"
+            and user_message.processing_lease_expires_at is not None
+            and _as_utc(user_message.processing_lease_expires_at) > now
+        ):
+            db.rollback()
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    **_trace_error(
+                        "Your message is already being processed. Please wait a moment and try again.",
+                        trace,
+                    ),
+                    "code": "message_in_progress",
+                },
+                headers={"Retry-After": str(IN_PROGRESS_RETRY_AFTER_SECONDS)},
+            )
+
+        # Previous attempt failed or its lease expired: reclaim safely with a fresh fencing token.
+        user_message.processing_status = "in_progress"
+        user_message.processing_lease_expires_at = lease_expires_at
+        user_message.processing_lease_token = lease_token
         attachment = user_message.attachment
     else:
         attachment = None
@@ -562,8 +755,10 @@ def send_message(
                 )
             )
             if attachment is None:
+                db.rollback()
                 raise HTTPException(status_code=404, detail="Attachment not found")
             if attachment.message_id is not None:
+                db.rollback()
                 raise HTTPException(
                     status_code=409,
                     detail="Attachment is already linked to another message",
@@ -580,6 +775,9 @@ def send_message(
             sequence_no=(max_sequence or 0) + 1,
             role="user",
             content=payload.content,
+            processing_status="in_progress",
+            processing_lease_expires_at=lease_expires_at,
+            processing_lease_token=lease_token,
         )
         db.add(user_message)
         db.flush()
@@ -618,420 +816,499 @@ def send_message(
         started_at=step_started,
     )
 
-    image_input: ImageInput | None = None
-    if attachment is not None:
-        step_started = perf_counter()
-        try:
-            image_bytes = read_image_bytes(attachment.storage_key)
-        except (FileNotFoundError, StorageError) as error:
+    # Capture scalar identifiers before releasing the conversation row lock.
+    user_message_id = user_message.id
+    preferred_language = conversation.preferred_language
+    attachment_id = attachment.id if attachment is not None else None
+    attachment_storage_key = attachment.storage_key if attachment is not None else None
+    attachment_mime_type = attachment.mime_type if attachment is not None else None
+
+    # Commit the claimed turn and release the conversations FOR UPDATE lock
+    # before attachment disk I/O, consent/spending checks, or external HTTP/Gemini calls.
+    db.commit()
+
+    turn_finalized = False
+    try:
+        image_input: ImageInput | None = None
+        if attachment_storage_key is not None and attachment_mime_type is not None:
+            step_started = perf_counter()
+            try:
+                image_bytes = read_image_bytes(attachment_storage_key)
+            except (FileNotFoundError, StorageError) as error:
+                _record_processing_step(
+                    trace,
+                    "attachment_loaded",
+                    "Could not load the attached image from storage.",
+                    status="failed",
+                    started_at=step_started,
+                )
+                raise HTTPException(
+                    status_code=503,
+                    detail=_trace_error(
+                        "Your message was saved, but the attached image could not be read.",
+                        trace,
+                    ),
+                ) from error
+            image_input = ImageInput(data=image_bytes, mime_type=attachment_mime_type)
             _record_processing_step(
                 trace,
                 "attachment_loaded",
-                "Could not load the attached image from storage.",
+                "Loaded the attached image for visual analysis.",
+                started_at=step_started,
+            )
+
+        step_started = perf_counter()
+        if is_ai_processing_consent_withdrawn(db, conversation_id):
+            _record_processing_step(
+                trace,
+                "reply_generated",
+                "AI processing consent has been withdrawn for this conversation.",
                 status="failed",
                 started_at=step_started,
             )
-            db.commit()
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    **_trace_error(
+                        "AI processing is currently disabled because you withdrew AI consent. Your message was saved—re-enable AI processing to continue or request a follow-up from our team.",
+                        trace,
+                    ),
+                    "code": "ai_consent_withdrawn",
+                },
+            )
+
+        try:
+            verify_ai_available(db, visitor_session_id=visitor_session.id)
+        except AIConsentWithdrawnError as error:
+            _record_processing_step(
+                trace,
+                "reply_generated",
+                "AI processing consent has been withdrawn for this conversation.",
+                status="failed",
+                started_at=step_started,
+            )
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    **_trace_error(
+                        "AI processing is currently disabled because you withdrew AI consent. Your message was saved—re-enable AI processing to continue or request a follow-up from our team.",
+                        trace,
+                    ),
+                    "code": "ai_consent_withdrawn",
+                },
+            ) from error
+        except AISpendingPausedError as error:
+            _record_processing_step(
+                trace,
+                "reply_generated",
+                "AI responses are temporarily paused by an administrator.",
+                status="failed",
+                started_at=step_started,
+            )
             raise HTTPException(
                 status_code=503,
                 detail=_trace_error(
-                    "Your message was saved, but the attached image could not be read.",
+                    "Our AI consultant is temporarily paused. Your message was saved, and you can still request a callback from our team.",
                     trace,
                 ),
             ) from error
-        image_input = ImageInput(data=image_bytes, mime_type=attachment.mime_type)
-        _record_processing_step(
-            trace,
-            "attachment_loaded",
-            "Loaded the attached image for visual analysis.",
-            started_at=step_started,
-        )
-
-    # Persist the visitor's message before AI consent/spending checks or provider calls
-    # so it is never lost if AI is disabled, paused, rate-limited, or fails.
-    db.commit()
-
-    step_started = perf_counter()
-    if is_ai_processing_consent_withdrawn(db, conversation_id):
-        _record_processing_step(
-            trace,
-            "reply_generated",
-            "AI processing consent has been withdrawn for this conversation.",
-            status="failed",
-            started_at=step_started,
-        )
-        raise HTTPException(
-            status_code=403,
-            detail={
-                **_trace_error(
-                    "AI processing is currently disabled because you withdrew AI consent. Your message was saved—re-enable AI processing to continue or request a follow-up from our team.",
-                    trace,
-                ),
-                "code": "ai_consent_withdrawn",
-            },
-        )
-
-    try:
-        verify_ai_available(db, visitor_session_id=visitor_session.id)
-    except AIConsentWithdrawnError as error:
-        _record_processing_step(
-            trace,
-            "reply_generated",
-            "AI processing consent has been withdrawn for this conversation.",
-            status="failed",
-            started_at=step_started,
-        )
-        raise HTTPException(
-            status_code=403,
-            detail={
-                **_trace_error(
-                    "AI processing is currently disabled because you withdrew AI consent. Your message was saved—re-enable AI processing to continue or request a follow-up from our team.",
-                    trace,
-                ),
-                "code": "ai_consent_withdrawn",
-            },
-        ) from error
-    except AISpendingPausedError as error:
-        _record_processing_step(
-            trace,
-            "reply_generated",
-            "AI responses are temporarily paused by an administrator.",
-            status="failed",
-            started_at=step_started,
-        )
-        raise HTTPException(
-            status_code=503,
-            detail=_trace_error(
-                "Our AI consultant is temporarily paused. Your message was saved, and you can still request a callback from our team.",
+        except (AIUsageControlError, SQLAlchemyError) as error:
+            _record_processing_step(
                 trace,
-            ),
-        ) from error
-    except (AIUsageControlError, SQLAlchemyError) as error:
-        _record_processing_step(
-            trace,
-            "reply_generated",
-            "AI usage controls prevented starting a provider request.",
-            status="failed",
-            started_at=step_started,
-        )
-        raise HTTPException(
-            status_code=503,
-            detail=_trace_error(
-                "Our AI consultant is temporarily unavailable. Your message was saved, and you can request a callback from our team or try again later.",
-                trace,
-            ),
-        ) from error
-
-    usage_tracker = ProviderUsageTracker(
-        db=db,
-        conversation_id=conversation_id,
-        visitor_session_id=visitor_session.id,
-        remaining_calls=settings.ai_max_provider_calls_per_message,
-    )
-
-    lead = None
-    sales_context: str | None = None
-    try:
-        if "usage_tracker" in inspect.signature(extract_profile_facts).parameters:
-            extracted = extract_profile_facts(
-                context_messages,
-                usage_tracker=usage_tracker,
+                "reply_generated",
+                "AI usage controls prevented starting a provider request.",
+                status="failed",
+                started_at=step_started,
             )
-        else:
-            extracted = extract_profile_facts(context_messages)
-    except AIConsentWithdrawnError as error:
-        _record_processing_step(
-            trace,
-            "reply_generated",
-            "AI processing consent has been withdrawn for this conversation.",
-            status="failed",
-            started_at=step_started,
-        )
-        raise HTTPException(
-            status_code=403,
-            detail={
-                **_trace_error(
-                    "AI processing is currently disabled because you withdrew AI consent. Your message was saved—re-enable AI processing to continue or request a follow-up from our team.",
+            raise HTTPException(
+                status_code=503,
+                detail=_trace_error(
+                    "Our AI consultant is temporarily unavailable. Your message was saved, and you can request a callback from our team or try again later.",
                     trace,
                 ),
-                "code": "ai_consent_withdrawn",
-            },
-        ) from error
-    except AIUsageControlError as error:
-        _record_processing_step(
-            trace,
-            "reply_generated",
-            "AI usage controls prevented starting a provider request.",
-            status="failed",
-            started_at=step_started,
-        )
-        raise HTTPException(
-            status_code=503,
-            detail=_trace_error(
-                "Our AI consultant is temporarily unavailable. Your message was saved, and you can request a callback from our team or try again later.",
-                trace,
-            ),
-        ) from error
-    except ModelProviderError:
-        extracted = ExtractedProfileUpdate()
+            ) from error
 
-    lead = upsert_lead_and_merge_facts(
-        db,
-        conversation_id=conversation_id,
-        extracted=extracted,
-        evidence_message_id=user_message.id,
-        latest_user_message=payload.content,
-    )
-    approved_services = recompute_lead_intelligence(db, lead)
-    approved_knowledge = retrieve_approved_knowledge(db, payload.content)
-    active_handoff = None
-    handoff_reason = detect_handoff_reason(payload.content, lead)
-    if handoff_reason is not None:
-        active_handoff, _ = create_or_update_handoff(
+        # Checkpoint 1: confirm/renew lease before extraction Gemini call.
+        _require_active_lease(
+            db, message_id=user_message_id, lease_token=lease_token, trace=trace
+        )
+
+        usage_tracker = ProviderUsageTracker(
+            db=db,
+            conversation_id=conversation_id,
+            visitor_session_id=visitor_session.id,
+            remaining_calls=settings.ai_max_provider_calls_per_message,
+        )
+
+        lead = None
+        sales_context: str | None = None
+        try:
+            if "usage_tracker" in inspect.signature(extract_profile_facts).parameters:
+                extracted = extract_profile_facts(
+                    context_messages,
+                    usage_tracker=usage_tracker,
+                )
+            else:
+                extracted = extract_profile_facts(context_messages)
+        except AIConsentWithdrawnError as error:
+            _record_processing_step(
+                trace,
+                "reply_generated",
+                "AI processing consent has been withdrawn for this conversation.",
+                status="failed",
+                started_at=step_started,
+            )
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    **_trace_error(
+                        "AI processing is currently disabled because you withdrew AI consent. Your message was saved—re-enable AI processing to continue or request a follow-up from our team.",
+                        trace,
+                    ),
+                    "code": "ai_consent_withdrawn",
+                },
+            ) from error
+        except AIUsageControlError as error:
+            _record_processing_step(
+                trace,
+                "reply_generated",
+                "AI usage controls prevented starting a provider request.",
+                status="failed",
+                started_at=step_started,
+            )
+            raise HTTPException(
+                status_code=503,
+                detail=_trace_error(
+                    "Our AI consultant is temporarily unavailable. Your message was saved, and you can request a callback from our team or try again later.",
+                    trace,
+                ),
+            ) from error
+        except ModelProviderError:
+            extracted = ExtractedProfileUpdate()
+
+        # Step E: Explicit transaction boundary for lead/fact/handoff persistence.
+        # Acquire the conversation row lock strictly for these local DB writes so
+        # concurrent distinct turns on a new conversation cannot race on leads.conversation_id.
+        db.rollback()
+        require_owned_conversation(
+            conversation_id,
+            visitor_session,
+            db,
+            for_update=True,
+        )
+        lead = upsert_lead_and_merge_facts(
             db,
             conversation_id=conversation_id,
-            lead=lead,
-            reason=handoff_reason,
+            extracted=extracted,
+            evidence_message_id=user_message_id,
+            latest_user_message=payload.content,
         )
-    website_audit_text: str | None = None
-    detected_url = extract_first_url(payload.content)
-    if detected_url:
-        audit_started = perf_counter()
-        audit_result = audit_website_url(detected_url)
-        website_audit_text = format_audit_for_sales_context(audit_result)
-        _record_processing_step(
-            trace,
-            "url_audited",
-            f"Inspected live website URL ({audit_result.status}).",
-            status="completed" if audit_result.status == "ok" else "warning",
-            started_at=audit_started,
-        )
-
-    sales_context = build_sales_context_prompt(
-        lead,
-        approved_services,
-        approved_knowledge=approved_knowledge,
-        active_handoff=active_handoff,
-        website_audit_text=website_audit_text,
-    )
-
-    active_prompt = resolve_active_prompt(db)
-    visual_summary: str | None = None
-    try:
-        if image_input is not None:
-            reply_sig = inspect.signature(generate_reply_with_image).parameters
-            kwargs: dict = {
-                "image": image_input,
-                "preferred_language": conversation.preferred_language,
-            }
-            if "sales_context" in reply_sig:
-                kwargs["sales_context"] = sales_context
-            if "usage_tracker" in reply_sig:
-                kwargs["usage_tracker"] = usage_tracker
-            if active_prompt is not None and "prompt_override" in reply_sig:
-                kwargs["prompt_override"] = active_prompt
-            assistant_reply_text, visual_summary = generate_reply_with_image(
-                context_messages,
-                **kwargs,
-            )
-        else:
-            reply_sig = inspect.signature(generate_reply).parameters
-            kwargs = {"preferred_language": conversation.preferred_language}
-            if "sales_context" in reply_sig:
-                kwargs["sales_context"] = sales_context
-            if "usage_tracker" in reply_sig:
-                kwargs["usage_tracker"] = usage_tracker
-            if active_prompt is not None and "prompt_override" in reply_sig:
-                kwargs["prompt_override"] = active_prompt
-            assistant_reply_text = generate_reply(
-                context_messages,
-                **kwargs,
-            )
-    except AIConsentWithdrawnError as error:
-        _record_processing_step(
-            trace,
-            "reply_generated",
-            "AI processing consent has been withdrawn for this conversation.",
-            status="failed",
-            started_at=step_started,
-        )
-        raise HTTPException(
-            status_code=403,
-            detail={
-                **_trace_error(
-                    "AI processing is currently disabled because you withdrew AI consent. Your message was saved—re-enable AI processing to continue or request a follow-up from our team.",
-                    trace,
-                ),
-                "code": "ai_consent_withdrawn",
-            },
-        ) from error
-    except AISpendingPausedError as error:
-        _record_processing_step(
-            trace,
-            "reply_generated",
-            "AI responses are temporarily paused by an administrator.",
-            status="failed",
-            started_at=step_started,
-        )
-        raise HTTPException(
-            status_code=503,
-            detail=_trace_error(
-                "Our AI consultant is temporarily paused. Your message was saved, and you can still request a callback from our team.",
-                trace,
-            ),
-        ) from error
-    except AIConsentWithdrawnError as error:
-        _record_processing_step(
-            trace,
-            "reply_generated",
-            "AI processing consent has been withdrawn for this conversation.",
-            status="failed",
-            started_at=step_started,
-        )
-        raise HTTPException(
-            status_code=403,
-            detail={
-                **_trace_error(
-                    "AI processing is currently disabled because you withdrew AI consent. Your message was saved—re-enable AI processing to continue or request a follow-up from our team.",
-                    trace,
-                ),
-                "code": "ai_consent_withdrawn",
-            },
-        ) from error
-    except AIUsageControlError as error:
-        _record_processing_step(
-            trace,
-            "reply_generated",
-            "AI usage controls blocked the provider request.",
-            status="failed",
-            started_at=step_started,
-        )
-        raise HTTPException(
-            status_code=503,
-            detail=_trace_error(
-                "Our AI consultant is temporarily unavailable. Your message was saved, and you can request a callback from our team or try again later.",
-                trace,
-            ),
-        ) from error
-    except ModelConfigurationError as error:
-        _record_processing_step(
-            trace,
-            "reply_generated",
-            "Gemini reply generation could not start because configuration is missing.",
-            status="failed",
-            started_at=step_started,
-        )
-        step_started = perf_counter()
-        db.commit()
-        _record_processing_step(
-            trace,
-            "turn_persisted",
-            "PostgreSQL saved the prospect message; no assistant reply was saved.",
-            started_at=step_started,
-        )
-        logger.error("Model provider configuration is missing or invalid: %s", error)
-        raise HTTPException(
-            status_code=503,
-            detail=_trace_error(
-                "Your message was saved, but the AI service is not configured.",
-                trace,
-            ),
-        ) from error
-    except RepeatedReplyError as error:
-        _record_processing_step(
-            trace,
-            "reply_generated",
-            "Gemini repeated an earlier assistant reply after a repair attempt.",
-            status="failed",
-            started_at=step_started,
-        )
-        step_started = perf_counter()
-        db.commit()
-        _record_processing_step(
-            trace,
-            "turn_persisted",
-            "PostgreSQL saved the prospect message; no assistant reply was saved.",
-            started_at=step_started,
-        )
-        logger.warning("Model provider returned a repeated assistant reply")
-        raise HTTPException(
-            status_code=503,
-            detail=_trace_error(
-                "The AI repeated an earlier reply. Your message was saved; please try again.",
-                trace,
-            ),
-        ) from error
-    except ModelProviderError as error:
-        _record_processing_step(
-            trace,
-            "reply_generated",
-            "Gemini reply generation or response validation failed.",
-            status="failed",
-            started_at=step_started,
-        )
-        step_started = perf_counter()
-        db.commit()
-        _record_processing_step(
-            trace,
-            "turn_persisted",
-            "PostgreSQL saved the prospect message; no assistant reply was saved.",
-            started_at=step_started,
-        )
-        logger.warning("Model provider request failed: %s", type(error).__name__)
-        raise HTTPException(
-            status_code=503,
-            detail=_trace_error(
-                "Your message was saved, but the AI service is temporarily unavailable.",
-                trace,
-            ),
-        ) from error
-
-    _record_processing_step(
-        trace,
-        "reply_generated",
-        "Gemini generated a reply and the API validated its JSON response.",
-        started_at=step_started,
-    )
-    if attachment is not None and visual_summary is not None:
-        attachment.visual_summary = visual_summary
-        if lead is not None:
-            upsert_lead_and_merge_facts(
+        approved_services = recompute_lead_intelligence(db, lead)
+        approved_knowledge = retrieve_approved_knowledge(db, payload.content)
+        active_handoff = None
+        handoff_reason = detect_handoff_reason(payload.content, lead)
+        if handoff_reason is not None:
+            active_handoff, _ = create_or_update_handoff(
                 db,
                 conversation_id=conversation_id,
-                extracted=ExtractedProfileUpdate(
-                    design_preferences=ExtractedField(
-                        value=visual_summary[:500],
-                        evidence_quote="Visual summary from uploaded image",
-                    )
-                ),
-                evidence_message_id=user_message.id,
+                lead=lead,
+                reason=handoff_reason,
             )
-            recompute_lead_intelligence(db, lead)
-
-    assistant_message = MessageRecord(
-        id=uuid.uuid4().hex,
-        conversation_id=conversation_id,
-        sequence_no=user_message.sequence_no + 1,
-        role="assistant",
-        content=assistant_reply_text,
-    )
-    db.add(assistant_message)
-    step_started = perf_counter()
-    try:
         db.commit()
-    except IntegrityError as error:
-        db.rollback()
+
+        active_handoff_id = active_handoff.id if active_handoff is not None else None
+        active_handoff_suggested = bool(
+            active_handoff is not None
+            and not (active_handoff.contact_email or active_handoff.contact_phone)
+        )
+
+        # Checkpoint 2: confirm/renew lease after extraction and business writes.
+        _require_active_lease(
+            db, message_id=user_message_id, lease_token=lease_token, trace=trace
+        )
+
+        website_audit_text: str | None = None
+        detected_url = extract_first_url(payload.content)
+        if detected_url:
+            audit_started = perf_counter()
+            audit_result = audit_website_url(detected_url)
+            website_audit_text = format_audit_for_sales_context(audit_result)
+            _record_processing_step(
+                trace,
+                "url_audited",
+                f"Inspected live website URL ({audit_result.status}).",
+                status="completed" if audit_result.status == "ok" else "warning",
+                started_at=audit_started,
+            )
+            # Checkpoint 3: confirm/renew lease after external URL audit HTTP call.
+            _require_active_lease(
+                db, message_id=user_message_id, lease_token=lease_token, trace=trace
+            )
+
+        sales_context = build_sales_context_prompt(
+            lead,
+            approved_services,
+            approved_knowledge=approved_knowledge,
+            active_handoff=active_handoff,
+            website_audit_text=website_audit_text,
+        )
+
+        active_prompt = resolve_active_prompt(db)
+        visual_summary: str | None = None
+        renew_before_attempt = lambda: _require_active_lease(
+            db, message_id=user_message_id, lease_token=lease_token, trace=trace
+        )
+        try:
+            if image_input is not None:
+                reply_sig = inspect.signature(generate_reply_with_image).parameters
+                kwargs: dict = {
+                    "image": image_input,
+                    "preferred_language": preferred_language,
+                }
+                if "sales_context" in reply_sig:
+                    kwargs["sales_context"] = sales_context
+                if "usage_tracker" in reply_sig:
+                    kwargs["usage_tracker"] = usage_tracker
+                if active_prompt is not None and "prompt_override" in reply_sig:
+                    kwargs["prompt_override"] = active_prompt
+                if "on_attempt_start" in reply_sig:
+                    kwargs["on_attempt_start"] = renew_before_attempt
+                assistant_reply_text, visual_summary = generate_reply_with_image(
+                    context_messages,
+                    **kwargs,
+                )
+            else:
+                reply_sig = inspect.signature(generate_reply).parameters
+                kwargs = {"preferred_language": preferred_language}
+                if "sales_context" in reply_sig:
+                    kwargs["sales_context"] = sales_context
+                if "usage_tracker" in reply_sig:
+                    kwargs["usage_tracker"] = usage_tracker
+                if active_prompt is not None and "prompt_override" in reply_sig:
+                    kwargs["prompt_override"] = active_prompt
+                if "on_attempt_start" in reply_sig:
+                    kwargs["on_attempt_start"] = renew_before_attempt
+                assistant_reply_text = generate_reply(
+                    context_messages,
+                    **kwargs,
+                )
+        except AIConsentWithdrawnError as error:
+            _record_processing_step(
+                trace,
+                "reply_generated",
+                "AI processing consent has been withdrawn for this conversation.",
+                status="failed",
+                started_at=step_started,
+            )
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    **_trace_error(
+                        "AI processing is currently disabled because you withdrew AI consent. Your message was saved—re-enable AI processing to continue or request a follow-up from our team.",
+                        trace,
+                    ),
+                    "code": "ai_consent_withdrawn",
+                },
+            ) from error
+        except AISpendingPausedError as error:
+            _record_processing_step(
+                trace,
+                "reply_generated",
+                "AI responses are temporarily paused by an administrator.",
+                status="failed",
+                started_at=step_started,
+            )
+            raise HTTPException(
+                status_code=503,
+                detail=_trace_error(
+                    "Our AI consultant is temporarily paused. Your message was saved, and you can still request a callback from our team.",
+                    trace,
+                ),
+            ) from error
+        except AIUsageControlError as error:
+            _record_processing_step(
+                trace,
+                "reply_generated",
+                "AI usage controls blocked the provider request.",
+                status="failed",
+                started_at=step_started,
+            )
+            raise HTTPException(
+                status_code=503,
+                detail=_trace_error(
+                    "Our AI consultant is temporarily unavailable. Your message was saved, and you can request a callback from our team or try again later.",
+                    trace,
+                ),
+            ) from error
+        except ModelConfigurationError as error:
+            _record_processing_step(
+                trace,
+                "reply_generated",
+                "Gemini reply generation could not start because configuration is missing.",
+                status="failed",
+                started_at=step_started,
+            )
+            step_started = perf_counter()
+            _record_processing_step(
+                trace,
+                "turn_persisted",
+                "PostgreSQL saved the prospect message; no assistant reply was saved.",
+                started_at=step_started,
+            )
+            logger.error("Model provider configuration is missing or invalid: %s", error)
+            raise HTTPException(
+                status_code=503,
+                detail=_trace_error(
+                    "Your message was saved, but the AI service is not configured.",
+                    trace,
+                ),
+            ) from error
+        except RepeatedReplyError as error:
+            _record_processing_step(
+                trace,
+                "reply_generated",
+                "Gemini repeated an earlier assistant reply after a repair attempt.",
+                status="failed",
+                started_at=step_started,
+            )
+            step_started = perf_counter()
+            _record_processing_step(
+                trace,
+                "turn_persisted",
+                "PostgreSQL saved the prospect message; no assistant reply was saved.",
+                started_at=step_started,
+            )
+            logger.warning("Model provider returned a repeated assistant reply")
+            raise HTTPException(
+                status_code=503,
+                detail=_trace_error(
+                    "The AI repeated an earlier reply. Your message was saved; please try again.",
+                    trace,
+                ),
+            ) from error
+        except ModelProviderError as error:
+            _record_processing_step(
+                trace,
+                "reply_generated",
+                "Gemini reply generation or response validation failed.",
+                status="failed",
+                started_at=step_started,
+            )
+            step_started = perf_counter()
+            _record_processing_step(
+                trace,
+                "turn_persisted",
+                "PostgreSQL saved the prospect message; no assistant reply was saved.",
+                started_at=step_started,
+            )
+            logger.warning("Model provider request failed: %s", type(error).__name__)
+            raise HTTPException(
+                status_code=503,
+                detail=_trace_error(
+                    "Your message was saved, but the AI service is temporarily unavailable.",
+                    trace,
+                ),
+            ) from error
+
         _record_processing_step(
             trace,
-            "turn_persisted",
-            "PostgreSQL rejected the conversation turn.",
-            status="failed",
+            "reply_generated",
+            "Gemini generated a reply and the API validated its JSON response.",
             started_at=step_started,
         )
-        raise HTTPException(
-            status_code=409,
-            detail=_trace_error("Duplicate client message ID", trace),
-        ) from error
+
+        # Step F: Re-acquire conversation row lock, verify fencing token, assign MAX(seq)+1, and persist atomically.
+        step_started = perf_counter()
+        db.rollback()
+        require_owned_conversation(
+            conversation_id,
+            visitor_session,
+            db,
+            for_update=True,
+        )
+        locked_user_msg = db.get(MessageRecord, user_message_id)
+        if (
+            locked_user_msg is None
+            or locked_user_msg.processing_status != "in_progress"
+            or locked_user_msg.processing_lease_token != lease_token
+        ):
+            db.rollback()
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    **_trace_error(
+                        "This message was already handled by a newer processing attempt.",
+                        trace,
+                    ),
+                    "code": "message_superseded",
+                },
+            )
+
+        if attachment_id is not None and visual_summary is not None:
+            locked_attachment = db.get(MessageAttachmentRecord, attachment_id)
+            if locked_attachment is not None:
+                locked_attachment.visual_summary = visual_summary
+            locked_lead = db.scalar(
+                select(LeadRecord).where(LeadRecord.conversation_id == conversation_id)
+            )
+            if locked_lead is not None:
+                upsert_lead_and_merge_facts(
+                    db,
+                    conversation_id=conversation_id,
+                    extracted=ExtractedProfileUpdate(
+                        design_preferences=ExtractedField(
+                            value=visual_summary[:500],
+                            evidence_quote="Visual summary from uploaded image",
+                        )
+                    ),
+                    evidence_message_id=user_message_id,
+                )
+                recompute_lead_intelligence(db, locked_lead)
+
+        next_sequence = (
+            db.scalar(
+                select(func.max(MessageRecord.sequence_no)).where(
+                    MessageRecord.conversation_id == conversation_id
+                )
+            )
+            or 0
+        ) + 1
+        assistant_message = MessageRecord(
+            id=uuid.uuid4().hex,
+            conversation_id=conversation_id,
+            sequence_no=next_sequence,
+            role="assistant",
+            content=assistant_reply_text,
+            reply_to_message_id=user_message_id,
+            processing_status="completed",
+        )
+        db.add(assistant_message)
+        locked_user_msg.processing_status = "completed"
+        locked_user_msg.processing_lease_expires_at = None
+        locked_user_msg.processing_lease_token = None
+        try:
+            db.commit()
+            turn_finalized = True
+        except IntegrityError as error:
+            db.rollback()
+            _record_processing_step(
+                trace,
+                "turn_persisted",
+                "PostgreSQL rejected the conversation turn.",
+                status="failed",
+                started_at=step_started,
+            )
+            raise HTTPException(
+                status_code=409,
+                detail=_trace_error("Duplicate client message ID", trace),
+            ) from error
+    except BaseException:
+        if not turn_finalized:
+            db.rollback()
+            _release_message_lease_failed(
+                db, message_id=user_message_id, lease_token=lease_token
+            )
+        raise
 
     _record_processing_step(
         trace,
@@ -1050,11 +1327,8 @@ def send_message(
     ).model_copy(
         update={
             "processing_trace": trace,
-            "handoff_suggested": bool(
-                active_handoff is not None
-                and not (active_handoff.contact_email or active_handoff.contact_phone)
-            ),
-            "handoff_id": active_handoff.id if active_handoff is not None else None,
+            "handoff_suggested": active_handoff_suggested,
+            "handoff_id": active_handoff_id,
         }
     )
 
