@@ -175,4 +175,71 @@ describe('FloatingChatWidget', () => {
     const status = screen.getByRole('status');
     expect(status).toHaveTextContent(chatCopy.en.statusWaitingInProgress);
   });
+
+  it('renders Design #2 invitation bubble, Online status, Minimize control, and 3 quick-action cards', () => {
+    const setInput = vi.fn();
+    const openHandoffConversation = vi.fn(async () => true);
+    mockedUseVisitorChat.mockReturnValue(
+      buildHookReturn({
+        setInput,
+        openHandoffConversation,
+      }),
+    );
+
+    render(<FloatingChatWidget />);
+
+    // Invitation bubble opens the chat panel
+    const invite = screen.getByRole('button', { name: "Need help? Let's chat!" });
+    fireEvent.click(invite);
+
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByText('AI Sales Consultant')).toBeInTheDocument();
+    expect(screen.getByText('Online now')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Hey there! I'm here to help you find the right solution for your business.",
+      ),
+    ).toBeInTheDocument();
+
+    // Quick-action cards: Our Services & Pricing prefill composer; Get a Quote opens handoff
+    fireEvent.click(screen.getByRole('button', { name: 'Our Services' }));
+    expect(setInput).toHaveBeenCalledWith(
+      expect.stringContaining('What services does your agency offer'),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Pricing' }));
+    expect(setInput).toHaveBeenCalledWith(
+      expect.stringContaining('pricing and project engagement model'),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Get a Quote' }));
+    expect(openHandoffConversation).toHaveBeenCalledTimes(1);
+
+    // Minimize closes the panel cleanly
+    fireEvent.click(screen.getByRole('button', { name: 'Minimize chat' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('renders Bangla invitation bubble, online status, and quick actions when interfaceLanguage is bn', () => {
+    mockedUseVisitorChat.mockReturnValue(
+      buildHookReturn({
+        interfaceLanguage: 'bn',
+        copy: chatCopy.bn,
+      }),
+    );
+
+    render(<FloatingChatWidget />);
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'সাহায্য লাগবে? চ্যাট করুন!' }),
+    );
+    expect(screen.getByText('এখন অনলাইন')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'আমাদের সার্ভিস' }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'প্রাইসিং' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'কোটেশন নিন' }),
+    ).toBeInTheDocument();
+  });
 });

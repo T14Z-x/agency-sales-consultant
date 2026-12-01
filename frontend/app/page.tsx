@@ -10,6 +10,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { AssistantAvatar } from '@/components/visitor-chat/AssistantAvatar';
 import { ChatComposer } from '@/components/visitor-chat/ChatComposer';
 import { ChatIcon } from '@/components/visitor-chat/ChatIcon';
 import { MessageList } from '@/components/visitor-chat/MessageList';
@@ -129,6 +130,87 @@ export default function Home() {
   });
 
   const isLanding = messages.length === 0;
+  const isBn = interfaceLanguage === 'bn';
+
+  const quickActions = [
+    {
+      id: 'services',
+      label: isBn ? 'আমাদের সার্ভিস' : 'Our Services',
+      icon: (
+        <svg
+          aria-hidden="true"
+          fill="none"
+          height="22"
+          stroke="currentColor"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          strokeWidth="1.8"
+          viewBox="0 0 24 24"
+          width="22"
+        >
+          <rect height="7" rx="1.5" width="7" x="3.5" y="3.5" />
+          <rect height="7" rx="1.5" width="7" x="13.5" y="3.5" />
+          <rect height="7" rx="1.5" width="7" x="3.5" y="13.5" />
+          <rect height="7" rx="1.5" width="7" x="13.5" y="13.5" />
+        </svg>
+      ),
+      onClick: () =>
+        selectSuggestion(
+          isBn
+            ? 'আপনাদের এজেন্সি ব্র্যান্ডিং, মার্কেটিং, ওয়েব এবং AI-এর কোন কোন সার্ভিস দেয়?'
+            : 'What services does your agency offer across branding, digital growth, web/software, and AI?',
+        ),
+    },
+    {
+      id: 'pricing',
+      label: isBn ? 'প্রাইসিং' : 'Pricing',
+      icon: (
+        <svg
+          aria-hidden="true"
+          fill="none"
+          height="22"
+          stroke="currentColor"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          strokeWidth="1.8"
+          viewBox="0 0 24 24"
+          width="22"
+        >
+          <path d="M12.6 3.5H6a2.5 2.5 0 0 0-2.5 2.5v6.6a2.5 2.5 0 0 0 .73 1.77l6.4 6.4a2.5 2.5 0 0 0 3.54 0l5.6-5.6a2.5 2.5 0 0 0 0-3.54l-6.4-6.4a2.5 2.5 0 0 0-1.77-.73Z" />
+          <circle cx="8.5" cy="8.5" fill="currentColor" r="1.2" />
+        </svg>
+      ),
+      onClick: () =>
+        selectSuggestion(
+          isBn
+            ? 'আপনাদের প্রাইসিং এবং প্রজেক্ট এনগেজমেন্ট মডেল কীভাবে কাজ করে?'
+            : 'How does your pricing and project engagement model work?',
+        ),
+    },
+    {
+      id: 'quote',
+      label: isBn ? 'কোটেশন নিন' : 'Get a Quote',
+      icon: (
+        <svg
+          aria-hidden="true"
+          fill="none"
+          height="22"
+          stroke="currentColor"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          strokeWidth="1.8"
+          viewBox="0 0 24 24"
+          width="22"
+        >
+          <path d="M21 3 10 14" />
+          <path d="M21 3 14.5 21 10 14 3 9.5 21 3Z" />
+        </svg>
+      ),
+      onClick: () => {
+        void openHandoffManually();
+      },
+    },
+  ];
 
   useEffect(() => {
     if (!sidebarOpen) {
@@ -403,8 +485,9 @@ export default function Home() {
         id="sidebar"
       >
         <div className="brand">
-          <span aria-hidden="true" className="brand-mark">
-            A
+          <span className="brand-avatar-wrap">
+            <AssistantAvatar size={38} />
+            <span aria-hidden="true" className="brand-online-dot" />
           </span>
           <span className="brand-text">
             <strong>{copy.brandName}</strong>
@@ -577,40 +660,88 @@ export default function Home() {
         <div className="scroll">
           {isLanding ? (
             <section className="welcome">
-              <div className="welcome-identity">
-                <span aria-hidden="true" className="welcome-identity-mark">
-                  A
-                </span>
-                <span className="welcome-identity-text">
-                  <strong>{copy.brandName}</strong>
-                  <span aria-hidden="true" className="welcome-identity-sep">
-                    ·
-                  </span>
-                  <span>{copy.agency}</span>
-                </span>
-              </div>
-              <h1>{copy.greeting}</h1>
-              <p className="welcome-sub">{copy.greetingSub}</p>
-
-              <p className="suggestions-label">{copy.suggestionsLabel}</p>
-              <div className="suggestions-grid">
-                {copy.suggestions.map((suggestion) => (
-                  <button
-                    className="suggestion-card"
-                    disabled={sending}
-                    key={suggestion.id}
-                    onClick={() => selectSuggestion(suggestion.prompt)}
-                    type="button"
+              <div className="home-welcome-card">
+                <div className="home-hero-header">
+                  <svg
+                    aria-hidden="true"
+                    className="home-hero-waves"
+                    preserveAspectRatio="none"
+                    viewBox="0 0 600 140"
                   >
-                    <span aria-hidden="true" className="suggestion-card-icon">
-                      <ChatIcon name={suggestion.icon} size={18} />
+                    <path
+                      d="M0 36C125 10 235 76 375 46C480 24 545 10 600 24V140H0V36Z"
+                      fill="rgba(59, 130, 246, 0.14)"
+                    />
+                    <path
+                      d="M0 70C150 100 295 40 450 72C525 88 570 80 600 66V140H0V70Z"
+                      fill="rgba(37, 99, 235, 0.12)"
+                    />
+                  </svg>
+
+                  <div className="home-hero-brand">
+                    <div className="home-hero-avatar-wrap">
+                      <AssistantAvatar size={64} />
+                    </div>
+                    <div className="home-hero-text">
+                      <h1>{copy.brandName}</h1>
+                      <div className="home-hero-meta">
+                        <span className="home-online-status">
+                          <span aria-hidden="true" className="home-online-dot" />
+                          <span>{isBn ? 'এখন অনলাইন' : 'Online now'}</span>
+                        </span>
+                        <span aria-hidden="true" className="welcome-identity-sep">
+                          ·
+                        </span>
+                        <span className="home-hero-agency">{copy.agency}</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="home-hero-body">
+                  <div className="home-greeting-row">
+                    <span aria-hidden="true" className="home-greeting-badge">
+                      <svg
+                        fill="none"
+                        height="18"
+                        stroke="currentColor"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        strokeWidth="1.9"
+                        viewBox="0 0 24 24"
+                        width="18"
+                      >
+                        <rect height="11" rx="3" width="14" x="5" y="7" />
+                        <path d="M12 4v3M9.5 12.5h.01M14.5 12.5h.01M9.5 15.5h5" />
+                      </svg>
                     </span>
-                    <span className="suggestion-card-body">
-                      <strong>{suggestion.title}</strong>
-                      <span>{suggestion.description}</span>
-                    </span>
-                  </button>
-                ))}
+                    <div className="home-greeting-bubble">
+                      <p>
+                        {isBn
+                          ? '👋 হ্যালো! আপনার ব্যবসার জন্য সঠিক সমাধান খুঁজে পেতে আমি সাহায্য করতে প্রস্তুত।'
+                          : "👋 Hey there! I'm here to help you find the right solution for your business."}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div
+                    aria-label={isBn ? 'দ্রুত অ্যাকশন' : 'Quick actions'}
+                    className="home-quick-grid"
+                  >
+                    {quickActions.map((action) => (
+                      <button
+                        className="home-quick-card"
+                        disabled={sending}
+                        key={action.id}
+                        onClick={action.onClick}
+                        type="button"
+                      >
+                        <span className="home-quick-icon">{action.icon}</span>
+                        <span className="home-quick-label">{action.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
 
               <button
@@ -651,6 +782,7 @@ export default function Home() {
           ) : (
             <MessageList
               aiConsentWithdrawn={aiConsentWithdrawn}
+              assistantAvatar={<AssistantAvatar size={32} />}
               assistantLabel={copy.assistantLabel}
               conversationsLabel={copy.conversations}
               copiedId={copiedId}

@@ -1,4 +1,4 @@
-import type { RefObject } from 'react';
+import type { ReactNode, RefObject } from 'react';
 import { ChatIcon } from '@/components/visitor-chat/ChatIcon';
 import { FormattedMessage } from '@/components/visitor-chat/FormattedMessage';
 import {
@@ -19,6 +19,7 @@ export interface MessageListProps {
   interfaceLanguage: InterfaceLanguage;
   conversationsLabel: string;
   assistantLabel: string;
+  assistantAvatar?: ReactNode;
   userLabel: string;
   copyLabel: string;
   copiedLabel: string;
@@ -40,6 +41,7 @@ export function MessageList({
   interfaceLanguage,
   conversationsLabel,
   assistantLabel,
+  assistantAvatar,
   userLabel,
   copyLabel,
   copiedLabel,
@@ -58,7 +60,7 @@ export function MessageList({
         <article className={`message ${message.role}`} key={message.id}>
           {message.role === 'assistant' && (
             <span aria-hidden="true" className="avatar">
-              A
+              {assistantAvatar ?? 'A'}
             </span>
           )}
           <div className="message-body">
@@ -116,7 +118,7 @@ export function MessageList({
       {sending && (
         <article aria-live="polite" className="message assistant" role="status">
           <span aria-hidden="true" className="avatar is-working">
-            A
+            {assistantAvatar ?? 'A'}
           </span>
           <div className="message-body">
             <div className="message-meta">

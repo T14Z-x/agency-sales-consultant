@@ -10,6 +10,7 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from 'react';
+import { AssistantAvatar } from '@/components/visitor-chat/AssistantAvatar';
 import { ChatComposer } from '@/components/visitor-chat/ChatComposer';
 import { ChatIcon } from '@/components/visitor-chat/ChatIcon';
 import { MessageList } from '@/components/visitor-chat/MessageList';
@@ -128,8 +129,13 @@ export function FloatingChatWidget({
     const textarea = textareaRef.current;
     if (!textarea) return;
     textarea.style.height = 'auto';
-    textarea.style.height = `${Math.min(textarea.scrollHeight, 140)}px`;
+    textarea.style.height = `${Math.min(textarea.scrollHeight, 128)}px`;
   }, [input, isOpen]);
+
+  function closePanel() {
+    setIsOpen(false);
+    launcherRef.current?.focus();
+  }
 
   function handleFileInputChange(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
@@ -174,6 +180,13 @@ export function FloatingChatWidget({
     void submitHandoff();
   }
 
+  function prefillPrompt(promptText: string) {
+    if (sending) return;
+    clearPendingMessageId();
+    setInput(promptText);
+    textareaRef.current?.focus();
+  }
+
   async function copyReply(message: ChatMessage) {
     try {
       await navigator.clipboard.writeText(message.content);
@@ -197,14 +210,104 @@ export function FloatingChatWidget({
     URL.revokeObjectURL(url);
   }
 
-  const launcherLabel =
-    interfaceLanguage === 'bn'
-      ? isOpen
-        ? 'চ্যাট বন্ধ করুন'
-        : 'AI সহকারীর সাথে কথা বলুন'
-      : isOpen
-        ? 'Close assistant'
-        : 'Chat with AI';
+  const isBn = interfaceLanguage === 'bn';
+
+  const launcherLabel = isBn
+    ? isOpen
+      ? 'চ্যাট বন্ধ করুন'
+      : 'AI সহকারীর সাথে কথা বলুন'
+    : isOpen
+      ? 'Close assistant'
+      : 'Chat with AI';
+
+  const inviteText = isBn
+    ? 'সাহায্য লাগবে? চ্যাট করুন!'
+    : "Need help? Let's chat!";
+
+  const greetingText = isBn
+    ? 'হ্যালো! আপনার ব্যবসার জন্য সঠিক সমাধান খুঁজে পেতে আমি সাহায্য করতে প্রস্তুত।'
+    : "Hey there! I'm here to help you find the right solution for your business.";
+
+  const quickActions = [
+    {
+      id: 'services',
+      label: isBn ? 'আমাদের সার্ভিস' : 'Our Services',
+      icon: (
+        <svg
+          aria-hidden="true"
+          fill="none"
+          height="22"
+          stroke="currentColor"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          strokeWidth="1.8"
+          viewBox="0 0 24 24"
+          width="22"
+        >
+          <rect height="7" rx="1.5" width="7" x="3.5" y="3.5" />
+          <rect height="7" rx="1.5" width="7" x="13.5" y="3.5" />
+          <rect height="7" rx="1.5" width="7" x="3.5" y="13.5" />
+          <rect height="7" rx="1.5" width="7" x="13.5" y="13.5" />
+        </svg>
+      ),
+      onClick: () =>
+        prefillPrompt(
+          isBn
+            ? 'আপনাদের এজেন্সি ব্র্যান্ডিং, মার্কেটিং, ওয়েব এবং AI-এর কোন কোন সার্ভিস দেয়?'
+            : 'What services does your agency offer across branding, digital growth, web/software, and AI?',
+        ),
+    },
+    {
+      id: 'pricing',
+      label: isBn ? 'প্রাইসিং' : 'Pricing',
+      icon: (
+        <svg
+          aria-hidden="true"
+          fill="none"
+          height="22"
+          stroke="currentColor"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          strokeWidth="1.8"
+          viewBox="0 0 24 24"
+          width="22"
+        >
+          <path d="M12.6 3.5H6a2.5 2.5 0 0 0-2.5 2.5v6.6a2.5 2.5 0 0 0 .73 1.77l6.4 6.4a2.5 2.5 0 0 0 3.54 0l5.6-5.6a2.5 2.5 0 0 0 0-3.54l-6.4-6.4a2.5 2.5 0 0 0-1.77-.73Z" />
+          <circle cx="8.5" cy="8.5" fill="currentColor" r="1.2" />
+        </svg>
+      ),
+      onClick: () =>
+        prefillPrompt(
+          isBn
+            ? 'আপনাদের প্রাইসিং এবং প্রজেক্ট এনগেজমেন্ট মডেল কীভাবে কাজ করে?'
+            : 'How does your pricing and project engagement model work?',
+        ),
+    },
+    {
+      id: 'quote',
+      label: isBn ? 'কোটেশন নিন' : 'Get a Quote',
+      icon: (
+        <svg
+          aria-hidden="true"
+          fill="none"
+          height="22"
+          stroke="currentColor"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          strokeWidth="1.8"
+          viewBox="0 0 24 24"
+          width="22"
+        >
+          <path d="M21 3 10 14" />
+          <path d="M21 3 14.5 21 10 14 3 9.5 21 3Z" />
+        </svg>
+      ),
+      onClick: () => {
+        setShowPrivacyPanel(false);
+        void openHandoffConversation();
+      },
+    },
+  ];
 
   return (
     <div className={styles.root} lang={interfaceLanguage}>
@@ -216,73 +319,133 @@ export function FloatingChatWidget({
           role="dialog"
         >
           <header className={styles.header}>
-            <div className={styles.brand}>
-              <span aria-hidden="true" className={styles.brandMark}>
-                A
-              </span>
-              <span className={styles.brandText}>
-                <strong>{copy.brandName}</strong>
-                <small>{copy.agency}</small>
-              </span>
+            <svg
+              aria-hidden="true"
+              className={styles.headerWaves}
+              preserveAspectRatio="none"
+              viewBox="0 0 400 130"
+            >
+              <path
+                d="M0 32C85 8 155 68 250 42C320 22 365 8 400 22V130H0V32Z"
+                fill="rgba(59, 130, 246, 0.14)"
+              />
+              <path
+                d="M0 64C100 92 195 36 300 66C350 80 380 74 400 62V130H0V64Z"
+                fill="rgba(37, 99, 235, 0.12)"
+              />
+            </svg>
+
+            <div className={styles.headerTop}>
+              <div className={styles.brand}>
+                <div className={styles.headerAvatarWrap}>
+                  <AssistantAvatar className={styles.headerAvatar} size={52} />
+                </div>
+                <div className={styles.brandText}>
+                  <strong>{copy.brandName}</strong>
+                  <span className={styles.onlineStatus}>
+                    <span aria-hidden="true" className={styles.onlineDot} />
+                    <span>{isBn ? 'এখন অনলাইন' : 'Online now'}</span>
+                  </span>
+                </div>
+              </div>
+
+              <div className={styles.windowControls}>
+                <button
+                  aria-label={isBn ? 'চ্যাট মিনিমাইজ করুন' : 'Minimize chat'}
+                  className={styles.windowBtn}
+                  onClick={closePanel}
+                  title={isBn ? 'মিনিমাইজ' : 'Minimize'}
+                  type="button"
+                >
+                  <svg
+                    aria-hidden="true"
+                    fill="none"
+                    height="16"
+                    stroke="currentColor"
+                    strokeLinecap="round"
+                    strokeWidth="2"
+                    viewBox="0 0 20 20"
+                    width="16"
+                  >
+                    <path d="M4 10h12" />
+                  </svg>
+                </button>
+                <button
+                  aria-label={copy.closePreview}
+                  className={styles.windowBtn}
+                  onClick={closePanel}
+                  title={copy.closePreview}
+                  type="button"
+                >
+                  <ChatIcon name="close" size={16} />
+                </button>
+              </div>
             </div>
 
-            <div className={styles.headerActions}>
-              <select
-                aria-label={copy.languageLabel}
-                className={styles.langSelect}
-                onChange={(event) => {
-                  const next = event.target.value;
-                  if (next === 'auto' || next === 'bn' || next === 'en') {
-                    setLanguagePreference(next);
-                  }
-                }}
-                value={languagePreference}
-              >
-                <option value="auto">{copy.auto}</option>
-                <option value="bn">{copy.bangla}</option>
-                <option value="en">{copy.english}</option>
-              </select>
+            <div className={styles.toolbar}>
+              <div className={styles.langSelectWrap}>
+                <select
+                  aria-label={copy.languageLabel}
+                  className={styles.langSelect}
+                  onChange={(event) => {
+                    const next = event.target.value;
+                    if (next === 'auto' || next === 'bn' || next === 'en') {
+                      setLanguagePreference(next);
+                    }
+                  }}
+                  value={languagePreference}
+                >
+                  <option value="auto">{copy.auto}</option>
+                  <option value="bn">{copy.bangla}</option>
+                  <option value="en">{copy.english}</option>
+                </select>
+                <svg
+                  aria-hidden="true"
+                  className={styles.langSelectChevron}
+                  fill="none"
+                  height="12"
+                  stroke="currentColor"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth="2"
+                  viewBox="0 0 16 16"
+                  width="12"
+                >
+                  <path d="M4 6l4 4 4-4" />
+                </svg>
+              </div>
 
-              <button
-                aria-label={copy.newChat}
-                className={styles.headerBtn}
-                disabled={sending}
-                onClick={() => {
-                  startNewChat();
-                  setShowPrivacyPanel(false);
-                }}
-                title={copy.newChat}
-                type="button"
-              >
-                <ChatIcon name="plus" size={16} />
-              </button>
+              <div className={styles.toolbarRight}>
+                <button
+                  aria-label={copy.newChat}
+                  className={styles.toolbarBtn}
+                  disabled={sending}
+                  onClick={() => {
+                    startNewChat();
+                    setShowPrivacyPanel(false);
+                  }}
+                  title={copy.newChat}
+                  type="button"
+                >
+                  <ChatIcon name="plus" size={15} />
+                  <span>{copy.newChat}</span>
+                </button>
 
-              <button
-                aria-label={copy.talkToTeam}
-                className={`${styles.headerBtn} ${styles.handoffBtn}`}
-                disabled={sending}
-                onClick={() => {
-                  setShowPrivacyPanel(false);
-                  void openHandoffConversation();
-                }}
-                title={copy.talkToTeam}
-                type="button"
-              >
-                <ChatIcon name="calendar" size={16} />
-              </button>
-
-              <button
-                aria-label={copy.closePreview}
-                className={styles.headerBtn}
-                onClick={() => {
-                  setIsOpen(false);
-                  launcherRef.current?.focus();
-                }}
-                title={copy.closePreview}
-                type="button"
-              >
-                <ChatIcon name="close" size={16} />
-              </button>
+                <button
+                  aria-label={copy.talkToTeam}
+                  className={`${styles.toolbarBtn} ${styles.handoffBtn}`}
+                  disabled={sending}
+                  onClick={() => {
+                    setShowPrivacyPanel(false);
+                    void openHandoffConversation();
+                  }}
+                  title={copy.talkToTeam}
+                  type="button"
+                >
+                  <ChatIcon name="calendar" size={14} />
+                  <span>{copy.talkToTeam}</span>
+                </button>
+              </div>
             </div>
           </header>
 
@@ -291,13 +454,11 @@ export function FloatingChatWidget({
               <div className={styles.privacyCard} role="region">
                 <div className={styles.privacyCardHeader}>
                   <h3>
-                    {interfaceLanguage === 'bn'
-                      ? 'AI ও গোপনীয়তা বিজ্ঞপ্তি'
-                      : 'AI & Privacy Notice'}
+                    {isBn ? 'AI ও গোপনীয়তা বিজ্ঞপ্তি' : 'AI & Privacy Notice'}
                   </h3>
                   <button
                     aria-label={copy.closePreview}
-                    className={styles.headerBtn}
+                    className={styles.iconCloseBtn}
                     onClick={() => setShowPrivacyPanel(false)}
                     type="button"
                   >
@@ -305,7 +466,7 @@ export function FloatingChatWidget({
                   </button>
                 </div>
                 <ul className={styles.privacyList}>
-                  {interfaceLanguage === 'bn' ? (
+                  {isBn ? (
                     <>
                       <li>আপনি একটি AI সেলস কনসালট্যান্টের সাথে কথা বলছেন।</li>
                       <li>বার্তা ও ছবি Google Gemini দ্বারা প্রক্রিয়া করা হয়।</li>
@@ -333,7 +494,7 @@ export function FloatingChatWidget({
                       onClick={() => void handleExportChat()}
                       type="button"
                     >
-                      {interfaceLanguage === 'bn' ? 'এক্সপোর্ট' : 'Export chat'}
+                      {isBn ? 'এক্সপোর্ট' : 'Export chat'}
                     </button>
                     <button
                       className={`${styles.privacyActionBtn} ${styles.danger}`}
@@ -341,7 +502,7 @@ export function FloatingChatWidget({
                       onClick={() => void deleteConversationData()}
                       type="button"
                     >
-                      {interfaceLanguage === 'bn' ? 'ডেটা মুছুন' : 'Delete data'}
+                      {isBn ? 'ডেটা মুছুন' : 'Delete data'}
                     </button>
                     <button
                       className={styles.privacyActionBtn}
@@ -354,10 +515,10 @@ export function FloatingChatWidget({
                       type="button"
                     >
                       {aiConsentWithdrawn
-                        ? interfaceLanguage === 'bn'
+                        ? isBn
                           ? 'AI চালু'
                           : 'Enable AI'
-                        : interfaceLanguage === 'bn'
+                        : isBn
                           ? 'AI বন্ধ'
                           : 'Pause AI'}
                     </button>
@@ -372,7 +533,7 @@ export function FloatingChatWidget({
                   <span>{previewAttachment.originalFilename}</span>
                   <button
                     aria-label={copy.closePreview}
-                    className={styles.headerBtn}
+                    className={styles.iconCloseBtn}
                     onClick={() => setPreviewAttachment(null)}
                     type="button"
                   >
@@ -389,26 +550,44 @@ export function FloatingChatWidget({
 
             {messages.length === 0 ? (
               <div className={styles.welcome}>
-                <h2>{copy.greeting}</h2>
-                <p className={styles.welcomeSub}>{copy.greetingSub}</p>
-                <div className={styles.suggestions}>
-                  {copy.suggestions.map((suggestion) => (
+                <div className={styles.greetingRow}>
+                  <span aria-hidden="true" className={styles.greetingBadge}>
+                    <svg
+                      fill="none"
+                      height="18"
+                      stroke="currentColor"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      strokeWidth="1.9"
+                      viewBox="0 0 24 24"
+                      width="18"
+                    >
+                      <rect height="11" rx="3" width="14" x="5" y="7" />
+                      <path d="M12 4v3M9.5 12.5h.01M14.5 12.5h.01M9.5 15.5h5" />
+                    </svg>
+                  </span>
+                  <div className={styles.greetingBubble}>
+                    <p>{greetingText}</p>
+                  </div>
+                </div>
+
+                <div
+                  aria-label={isBn ? 'দ্রুত অ্যাকশন' : 'Quick actions'}
+                  className={styles.quickActions}
+                >
+                  {quickActions.map((action) => (
                     <button
-                      className={styles.suggestionBtn}
+                      className={styles.quickActionCard}
                       disabled={sending}
-                      key={suggestion.id}
-                      onClick={() => {
-                        if (sending) return;
-                        clearPendingMessageId();
-                        setInput(suggestion.prompt);
-                        textareaRef.current?.focus();
-                      }}
+                      key={action.id}
+                      onClick={action.onClick}
                       type="button"
                     >
-                      <ChatIcon name={suggestion.icon} size={17} />
-                      <span className={styles.suggestionBody}>
-                        <strong>{suggestion.title}</strong>
-                        <span>{suggestion.description}</span>
+                      <span className={styles.quickActionIcon}>
+                        {action.icon}
+                      </span>
+                      <span className={styles.quickActionLabel}>
+                        {action.label}
                       </span>
                     </button>
                   ))}
@@ -417,6 +596,7 @@ export function FloatingChatWidget({
             ) : (
               <MessageList
                 aiConsentWithdrawn={aiConsentWithdrawn}
+                assistantAvatar={<AssistantAvatar size={32} />}
                 assistantLabel={copy.assistantLabel}
                 conversationsLabel={copy.conversations}
                 copiedId={copiedId}
@@ -484,7 +664,9 @@ export function FloatingChatWidget({
             onOpenPrivacy={() => setShowPrivacyPanel((open) => !open)}
             onPaste={handlePaste}
             onSubmit={handleSubmit}
-            placeholder={copy.placeholder}
+            placeholder={
+              isBn ? 'আপনার বার্তা লিখুন…' : 'Type your message...'
+            }
             removeImageLabel={copy.removeImage}
             selectedImage={selectedImage}
             sendLabel={copy.send}
@@ -494,18 +676,41 @@ export function FloatingChatWidget({
         </section>
       )}
 
-      <button
-        aria-controls={panelId}
-        aria-expanded={isOpen}
-        aria-label={launcherLabel}
-        className={styles.launcher}
-        onClick={() => setIsOpen((open) => !open)}
-        ref={launcherRef}
-        type="button"
+      <div
+        className={`${styles.launcherWrap}${isOpen ? ` ${styles.launcherWrapOpen}` : ''}`}
       >
-        <ChatIcon name={isOpen ? 'close' : 'chat'} size={20} />
-        <span>{isOpen ? copy.closePreview : copy.brandName}</span>
-      </button>
+        {!isOpen && (
+          <button
+            className={styles.inviteBubble}
+            onClick={() => setIsOpen(true)}
+            type="button"
+          >
+            <span>{inviteText}</span>
+            <span aria-hidden="true" className={styles.inviteBubbleIcon}>
+              <ChatIcon name="chat" size={14} />
+            </span>
+          </button>
+        )}
+
+        <button
+          aria-controls={panelId}
+          aria-expanded={isOpen}
+          aria-label={launcherLabel}
+          className={`${styles.launcher}${isOpen ? ` ${styles.launcherOpen}` : ''}`}
+          onClick={() => setIsOpen((open) => !open)}
+          ref={launcherRef}
+          type="button"
+        >
+          {isOpen ? (
+            <ChatIcon name="close" size={24} />
+          ) : (
+            <AssistantAvatar className={styles.launcherAvatar} size={58} />
+          )}
+          {!isOpen && (
+            <span aria-hidden="true" className={styles.launcherOnlineDot} />
+          )}
+        </button>
+      </div>
     </div>
   );
 }
