@@ -43,7 +43,12 @@ export default function AdminLoginPage() {
       <section aria-labelledby="admin-login-title" className="admin-login-card">
         <header className="admin-login-header">
           <span aria-hidden="true" className="admin-login-mark">
-            S
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              alt=""
+              className="admin-avatar-img"
+              src="/images/admin-avatar.jpg"
+            />
           </span>
           <div className="admin-login-heading">
             <h1 id="admin-login-title">Sales Console</h1>

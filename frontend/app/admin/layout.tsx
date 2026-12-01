@@ -276,7 +276,12 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
         >
           <div className="admin-brand admin-brand-compact">
             <span aria-hidden="true" className="admin-brand-mark">
-              S
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                alt=""
+                className="admin-avatar-img"
+                src="/images/admin-avatar.jpg"
+              />
             </span>
             <span className="admin-brand-text">
               <strong>Password Change Required</strong>
@@ -382,7 +387,12 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
         <div className="admin-sidebar-head">
           <Link className="admin-brand" href="/admin">
             <span aria-hidden="true" className="admin-brand-mark">
-              S
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                alt=""
+                className="admin-avatar-img"
+                src="/images/admin-avatar.jpg"
+              />
             </span>
             <span className="admin-brand-text">
               <strong>Sales Console</strong>
@@ -542,7 +552,16 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
         <div className="admin-sidebar-footer">
           <div className="admin-user-row">
             <span aria-hidden="true" className="admin-avatar">
-              {initials}
+              {user.role === 'admin' ? (
+                /* eslint-disable-next-line @next/next/no-img-element */
+                <img
+                  alt=""
+                  className="admin-avatar-img"
+                  src="/images/admin-avatar.jpg"
+                />
+              ) : (
+                initials
+              )}
             </span>
             <div className="admin-user-meta">
               <strong>{user.full_name}</strong>

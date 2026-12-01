@@ -97,17 +97,27 @@
 
 .admin-brand-mark {
   display: grid;
-  width: 34px;
-  height: 34px;
-  flex: 0 0 34px;
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
   place-items: center;
-  border-radius: var(--radius-md);
+  overflow: hidden;
+  border-radius: 50%;
+  border: 1.5px solid var(--brand-border);
   background: var(--brand-primary);
   color: var(--on-brand);
   font-family: var(--font-display);
   font-weight: 700;
   font-size: 0.95rem;
   box-shadow: var(--shadow-sm);
+}
+
+.admin-avatar-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 20%;
+  display: block;
 }
 
 .admin-brand-text {
@@ -232,6 +242,7 @@
   height: 34px;
   flex: 0 0 34px;
   place-items: center;
+  overflow: hidden;
   border-radius: 50%;
   background: var(--ad-accent-soft);
   border: 1px solid var(--brand-border);
@@ -1506,11 +1517,12 @@
 }
 
 .admin-login-mark {
-  width: 42px;
-  height: 42px;
+  width: 44px;
+  height: 44px;
   flex-shrink: 0;
-  border-radius: 11px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+  border-radius: 50%;
+  border: 1.5px solid var(--brand-border);
   background: var(--brand-primary);
   color: var(--on-brand);
   display: grid;
@@ -1519,7 +1531,7 @@
   font-size: 1.125rem;
   font-weight: 700;
   letter-spacing: -0.02em;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
 }
 
 .admin-login-heading {
