@@ -923,3 +923,98 @@ def test_invalid_llm_timeout_values_rejected_by_settings_validation():
     valid_max = Settings(llm_timeout_seconds=120, message_processing_lease_seconds=600)
     assert valid_min.llm_timeout_seconds == 5
     assert valid_max.llm_timeout_seconds == 120
+
+
+def test_ready_endpoint_returns_200_when_db_available_and_503_when_unavailable(
+    client, monkeypatch
+):
+    monkeypatch.setattr("app.main.database_is_available", lambda: True)
+    ok_res = client.get("/ready")
+    assert ok_res.status_code == 200
+    assert ok_res.json() == {"status": "ready", "database_connected": True}
+
+    monkeypatch.setattr("app.main.database_is_available", lambda: False)
+    down_res = client.get("/ready")
+    assert down_res.status_code == 503
+    assert down_res.json() == {
+        "status": "not_ready",
+        "database_connected": False,
+        "detail": "Database is unavailable.",
+    }
+
+    # Existing /health liveness contract remains backward-compatible.
+    health_res = client.get("/health")
+    assert health_res.status_code == 200
+    assert health_res.json()["status"] == "ok"
+    assert health_res.json()["database_connected"] is False
+
+
+def test_visitor_endpoints_return_503_without_leaking_details_on_db_outage(client):
+    from sqlalchemy.exc import OperationalError
+
+    class BrokenSession:
+        def execute(self, *args, **kwargs):
+            raise OperationalError(
+                "SELECT 1 FROM secret_table",
+                {},
+                Exception("password=supersecret_db_pw connection refused"),
+            )
+
+        def scalar(self, *args, **kwargs):
+            raise OperationalError(
+                "SELECT 1 FROM secret_table",
+                {},
+                Exception("password=supersecret_db_pw connection refused"),
+            )
+
+        def get(self, *args, **kwargs):
+            raise OperationalError(
+                "SELECT 1 FROM secret_table",
+                {},
+                Exception("password=supersecret_db_pw connection refused"),
+            )
+
+        def get_bind(self):
+            raise OperationalError(
+                "SELECT 1 FROM secret_table",
+                {},
+                Exception("password=supersecret_db_pw connection refused"),
+            )
+
+        def close(self):
+            return None
+
+    def broken_get_db():
+        yield BrokenSession()
+
+    previous_override = app.dependency_overrides.get(get_db)
+    app.dependency_overrides[get_db] = broken_get_db
+    try:
+        with TestClient(app, raise_server_exceptions=False) as outage_client:
+            create_res = outage_client.post(
+                "/api/conversations",
+                json={"title": "Outage check", "preferred_language": "en"},
+            )
+            assert create_res.status_code == 503
+            create_body = create_res.json()
+            assert create_body == {
+                "detail": "Service temporarily unavailable. Please try again shortly."
+            }
+            assert "supersecret_db_pw" not in create_res.text
+            assert "secret_table" not in create_res.text
+
+            msg_res = outage_client.post(
+                "/api/conversations/conv-outage/messages",
+                json={"content": "Hello", "client_message_id": "msg-outage-1"},
+                cookies={"visitor_session": "stale-token"},
+            )
+            assert msg_res.status_code == 503
+            assert msg_res.json() == {
+                "detail": "Service temporarily unavailable. Please try again shortly."
+            }
+            assert "supersecret_db_pw" not in msg_res.text
+    finally:
+        if previous_override is not None:
+            app.dependency_overrides[get_db] = previous_override
+        else:
+            app.dependency_overrides.pop(get_db, None)

@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import os
 import threading
+from urllib.parse import urlparse
 
 import pytest
 from fastapi.testclient import TestClient
@@ -45,6 +46,13 @@ pytestmark = pytest.mark.skipif(
 def pg_env(tmp_path, monkeypatch):
     assert TEST_POSTGRES_URL.startswith("postgresql"), (
         "TEST_POSTGRES_URL must point to PostgreSQL, never SQLite."
+    )
+    parsed_url = urlparse(TEST_POSTGRES_URL)
+    assert parsed_url.path.lstrip("/") == "ai_sales_test", (
+        "TEST_POSTGRES_URL must explicitly target the disposable 'ai_sales_test' database."
+    )
+    assert parsed_url.port == 5433, (
+        "TEST_POSTGRES_URL must target port 5433 to avoid ever connecting to the dev database on port 5432."
     )
     monkeypatch.setattr(settings, "upload_dir", str(tmp_path / "uploads"))
     monkeypatch.setattr(settings, "llm_api_key", "")

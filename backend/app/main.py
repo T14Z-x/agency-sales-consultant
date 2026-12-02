@@ -8,8 +8,9 @@ from typing import Literal
 
 from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy import func, select, update
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, InterfaceError, OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
 
 from app.admin_auth import allowed_origins_list
@@ -270,6 +271,23 @@ app.add_middleware(
 app.include_router(admin_router)
 
 
+@app.exception_handler(OperationalError)
+@app.exception_handler(InterfaceError)
+def handle_database_unavailable(request: Request, exc: SQLAlchemyError):
+    logger.error(
+        "Database unavailable during %s %s (%s)",
+        request.method,
+        request.url.path,
+        type(exc).__name__,
+    )
+    return JSONResponse(
+        status_code=503,
+        content={
+            "detail": "Service temporarily unavailable. Please try again shortly."
+        },
+    )
+
+
 @app.get("/health")
 def get_health_status():
     return {
@@ -278,6 +296,23 @@ def get_health_status():
         "environment": settings.app_env,
         "provider": settings.llm_provider,
         "database_connected": database_is_available(),
+    }
+
+
+@app.get("/ready")
+def get_readiness_status():
+    if not database_is_available():
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status": "not_ready",
+                "database_connected": False,
+                "detail": "Database is unavailable.",
+            },
+        )
+    return {
+        "status": "ready",
+        "database_connected": True,
     }
 
 

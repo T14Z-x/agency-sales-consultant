@@ -1,0 +1,20 @@
+# Dedicated disposable PostgreSQL 16 test database for concurrency tests.
+# Bound strictly to 127.0.0.1:5433 with ephemeral tmpfs storage so it NEVER
+# touches or collides with the normal development database on port 5432.
+services:
+  postgres-test:
+    image: postgres:16-alpine
+    container_name: ai-sales-postgres-test
+    environment:
+      POSTGRES_DB: ai_sales_test
+      POSTGRES_USER: test_app
+      POSTGRES_PASSWORD: test_app
+    ports:
+      - "127.0.0.1:5433:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U test_app -d ai_sales_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 15

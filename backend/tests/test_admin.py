@@ -273,3 +273,56 @@ def test_admin_attachment_returns_404_for_mismatched_conversation(admin_env):
         res = client.get(f"/api/admin/conversations/{conv_2}/attachments/{att_id}")
         assert res.status_code == 404
         assert client.post("/api/admin/auth/logout").status_code == 200
+
+
+def test_admin_endpoints_return_503_without_leaking_details_on_db_outage(admin_env):
+    from sqlalchemy.exc import OperationalError
+
+    class BrokenSession:
+        def execute(self, *args, **kwargs):
+            raise OperationalError(
+                "SELECT * FROM admin_users",
+                {},
+                Exception("postgresql://app:secret_pw@db:5432/ai_sales down"),
+            )
+
+        def scalar(self, *args, **kwargs):
+            raise OperationalError(
+                "SELECT * FROM admin_users",
+                {},
+                Exception("postgresql://app:secret_pw@db:5432/ai_sales down"),
+            )
+
+        def get(self, *args, **kwargs):
+            raise OperationalError(
+                "SELECT * FROM admin_users",
+                {},
+                Exception("postgresql://app:secret_pw@db:5432/ai_sales down"),
+            )
+
+        def close(self):
+            return None
+
+    def broken_get_db():
+        yield BrokenSession()
+
+    previous_override = app.dependency_overrides.get(get_db)
+    app.dependency_overrides[get_db] = broken_get_db
+    try:
+        with TestClient(app, raise_server_exceptions=False) as outage_client:
+            for path in ("/api/admin/auth/me", "/api/admin/overview"):
+                res = outage_client.get(
+                    path,
+                    cookies={"admin_session": "fake-session-token"},
+                )
+                assert res.status_code == 503
+                assert res.json() == {
+                    "detail": "Service temporarily unavailable. Please try again shortly."
+                }
+                assert "secret_pw" not in res.text
+                assert "admin_users" not in res.text
+    finally:
+        if previous_override is not None:
+            app.dependency_overrides[get_db] = previous_override
+        else:
+            app.dependency_overrides.pop(get_db, None)
