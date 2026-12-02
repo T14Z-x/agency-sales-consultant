@@ -19,6 +19,10 @@ node_modules/
 **/.next/
 .next-dev/
 **/.next-dev/
+.next-e2e/
+**/.next-e2e/
+.next-e2e-live/
+**/.next-e2e-live/
 out/
 **/out/
 coverage/
@@ -50,3 +54,13 @@ uploads/
 
 # TypeScript incremental build metadata
 *.tsbuildinfo
+
+# Playwright test outputs
+playwright-report/
+playwright-report-live/
+test-results/
+blob-report/
+**/playwright-report/
+**/playwright-report-live/
+**/test-results/
+**/blob-report/
