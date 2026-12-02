@@ -75,7 +75,7 @@ a snapshot, not a replacement for the tracker.
 
 ## 4. Exact Current Git State (Inspected 23 November 2026)
 
-- **Repository path:** `/home/gaziasifimtiaz/Downloads/ai-sales-consultant-documentation (2)`
+- **Repository root:** local repository checkout (`<repo-root>`)
 - **Current branch:** `feature/website-assistant-integration`
 - **Current HEAD commit:** `17b2e45` (`test: add sales evaluation regression suite`)
 - **Upstream tracking:** `origin/feature/website-assistant-integration` (synchronized: 0 ahead, 0 behind locally)

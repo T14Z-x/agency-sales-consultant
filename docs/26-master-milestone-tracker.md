@@ -128,7 +128,7 @@
 - **Stable Checkpoint Tag:** `v0.4.0` (`c9be46f` on `main`)
 - **CI Workflow (`.github/workflows/ci.yml`):** Runs `python -m pytest -q` (backend) and `npm run build` (frontend) on `main` pushes/PRs. *(Note: `test_privacy_and_retention.py` was updated on `main`/`c9be46f` to record `AIUsageLog` deterministically when `LLM_API_KEY` is unset in CI.)*
 - **Latest Observed Local Verification (on `feature/m3-admin-operations`):**
-  - `cd backend && LLM_API_KEY="" /home/gaziasifimtiaz/miniforge3/bin/python -m pytest -q` → **68 passed, 762 warnings in 12.25s** (`test_admin.py`: 4, `test_llm_adapter.py`: 10, `test_main.py`: 15, `test_privacy_and_retention.py`: 6, `test_rate_limit_and_usage.py`: 6, `test_sales_intelligence.py`: 8, `test_url_audit.py`: 4, `test_visitor_auth.py`: 10 — note: 63 functions + 5 parametrized cases = 68 collected tests).
+  - `cd backend && LLM_API_KEY="" python -m pytest -q` → **68 passed, 762 warnings in 12.25s** (`test_admin.py`: 4, `test_llm_adapter.py`: 10, `test_main.py`: 15, `test_privacy_and_retention.py`: 6, `test_rate_limit_and_usage.py`: 6, `test_sales_intelligence.py`: 8, `test_url_audit.py`: 4, `test_visitor_auth.py`: 10 — note: 63 functions + 5 parametrized cases = 68 collected tests).
   - `npm --prefix frontend run lint` → **passed** (`No ESLint warnings or errors`).
   - `npm --prefix frontend run build` → **passed** (`14/14` routes built).
 
