@@ -105,6 +105,7 @@ export type ChatCopy = {
   dropZoneTitle: string;
   english: string;
   genericError: string;
+  networkError: string;
   greeting: string;
   greetingSub: string;
   handoffSub: string;

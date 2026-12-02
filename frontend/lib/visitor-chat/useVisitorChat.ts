@@ -55,6 +55,23 @@ function isMessageInProgressError(err: unknown): err is VisitorApiError {
   );
 }
 
+export function isNetworkError(err: unknown): boolean {
+  if (!(err instanceof Error)) {
+    return false;
+  }
+  if (err.name === 'AbortError' || err instanceof VisitorApiError) {
+    return false;
+  }
+  const message = err.message.toLowerCase();
+  return (
+    err instanceof TypeError ||
+    message.includes('failed to fetch') ||
+    message.includes('networkerror') ||
+    message.includes('load failed') ||
+    message.includes('network request failed')
+  );
+}
+
 export type UseVisitorChatOptions = {
   apiBaseUrl?: string;
   onConversationUsed?: (conversationId: string, previewText: string) => void;
@@ -279,11 +296,13 @@ export function useVisitorChat(options: UseVisitorChatOptions = {}) {
         }
       }
       setError(
-        err instanceof VisitorApiError
-          ? copy.genericError
-          : err instanceof Error
-            ? err.message
-            : copy.genericError,
+        isNetworkError(err)
+          ? copy.networkError
+          : err instanceof VisitorApiError
+            ? copy.genericError
+            : err instanceof Error
+              ? err.message
+              : copy.genericError,
       );
       return false;
     }
@@ -311,11 +330,13 @@ export function useVisitorChat(options: UseVisitorChatOptions = {}) {
         ]);
       } catch (err) {
         setError(
-          err instanceof VisitorApiError
-            ? copy.startError
-            : err instanceof Error
-              ? err.message
-              : copy.startError,
+          isNetworkError(err)
+            ? copy.networkError
+            : err instanceof VisitorApiError
+              ? copy.startError
+              : err instanceof Error
+                ? err.message
+                : copy.startError,
         );
         return false;
       }
@@ -526,9 +547,11 @@ export function useVisitorChat(options: UseVisitorChatOptions = {}) {
         current.filter((message) => message.id !== localMessageId),
       );
       setError(
-        requestError instanceof Error
-          ? requestError.message
-          : turnCopy.genericError,
+        isNetworkError(requestError)
+          ? turnCopy.networkError
+          : requestError instanceof Error
+            ? requestError.message
+            : turnCopy.genericError,
       );
     } finally {
       if (activeRunIdRef.current === runId) {
@@ -564,11 +587,13 @@ export function useVisitorChat(options: UseVisitorChatOptions = {}) {
       setShowHandoffForm(false);
     } catch (err) {
       setError(
-        err instanceof VisitorApiError
-          ? copy.sendError
-          : err instanceof Error
-            ? err.message
-            : copy.genericError,
+        isNetworkError(err)
+          ? copy.networkError
+          : err instanceof VisitorApiError
+            ? copy.sendError
+            : err instanceof Error
+              ? err.message
+              : copy.genericError,
       );
     } finally {
       setHandoffSaving(false);
@@ -601,11 +626,13 @@ export function useVisitorChat(options: UseVisitorChatOptions = {}) {
       );
     } catch (err) {
       setError(
-        err instanceof VisitorApiError
-          ? copy.genericError
-          : err instanceof Error
-            ? err.message
-            : copy.genericError,
+        isNetworkError(err)
+          ? copy.networkError
+          : err instanceof VisitorApiError
+            ? copy.genericError
+            : err instanceof Error
+              ? err.message
+              : copy.genericError,
       );
     } finally {
       setPrivacyBusy(false);
@@ -634,11 +661,13 @@ export function useVisitorChat(options: UseVisitorChatOptions = {}) {
         );
       } else {
         setError(
-          err instanceof VisitorApiError
-            ? copy.genericError
-            : err instanceof Error
-              ? err.message
-              : copy.genericError,
+          isNetworkError(err)
+            ? copy.networkError
+            : err instanceof VisitorApiError
+              ? copy.genericError
+              : err instanceof Error
+                ? err.message
+                : copy.genericError,
         );
       }
       return null;
@@ -676,7 +705,13 @@ export function useVisitorChat(options: UseVisitorChatOptions = {}) {
       );
       return null;
     } catch (err) {
-      setError(err instanceof Error ? err.message : copy.genericError);
+      setError(
+        isNetworkError(err)
+          ? copy.networkError
+          : err instanceof Error
+            ? err.message
+            : copy.genericError,
+      );
       return null;
     } finally {
       setPrivacyBusy(false);

@@ -1,6 +1,9 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { FloatingChatWidget } from '@/components/visitor-chat/FloatingChatWidget';
+import {
+  FloatingChatWidget,
+  WIDGET_CONVERSATION_STORAGE_KEY,
+} from '@/components/visitor-chat/FloatingChatWidget';
 import { chatCopy } from '@/lib/visitor-chat/copy';
 import { useVisitorChat } from '@/lib/visitor-chat/useVisitorChat';
 
@@ -65,6 +68,7 @@ function buildHookReturn(
 describe('FloatingChatWidget', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    window.sessionStorage.clear();
     mockedUseVisitorChat.mockReturnValue(buildHookReturn());
   });
 
@@ -241,5 +245,63 @@ describe('FloatingChatWidget', () => {
     expect(
       screen.getByRole('button', { name: 'কোটেশন নিন' }),
     ).toBeInTheDocument();
+  });
+
+  it('restores saved conversationId from sessionStorage on mount without storing auth tokens', () => {
+    window.sessionStorage.setItem(WIDGET_CONVERSATION_STORAGE_KEY, 'conv-saved-42');
+    const loadConversation = vi.fn(async () => true);
+    mockedUseVisitorChat.mockReturnValue(
+      buildHookReturn({ loadConversation }),
+    );
+
+    render(<FloatingChatWidget defaultOpen />);
+
+    expect(loadConversation).toHaveBeenCalledTimes(1);
+    expect(loadConversation).toHaveBeenCalledWith('conv-saved-42');
+
+    // Verify callbacks persist only the opaque conversationId and clear on 401/404 unavailable.
+    const hookOptions = mockedUseVisitorChat.mock.calls[0]?.[0];
+    hookOptions?.onConversationUsed?.('conv-new-99', 'Hello');
+    expect(window.sessionStorage.getItem(WIDGET_CONVERSATION_STORAGE_KEY)).toBe(
+      'conv-new-99',
+    );
+    expect(window.sessionStorage.length).toBe(1);
+
+    hookOptions?.onConversationUnavailable?.('conv-new-99');
+    expect(
+      window.sessionStorage.getItem(WIDGET_CONVERSATION_STORAGE_KEY),
+    ).toBeNull();
+  });
+
+  it('clears stored widget conversationId on New chat and after data deletion', async () => {
+    window.sessionStorage.setItem(WIDGET_CONVERSATION_STORAGE_KEY, 'conv-active-7');
+    const startNewChat = vi.fn(() => true);
+    const deleteConversationData = vi.fn(async () => 'conv-active-7');
+    mockedUseVisitorChat.mockReturnValue(
+      buildHookReturn({
+        conversationId: 'conv-active-7',
+        startNewChat,
+        deleteConversationData,
+      }),
+    );
+
+    render(<FloatingChatWidget defaultOpen />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+    expect(startNewChat).toHaveBeenCalledTimes(1);
+    expect(
+      window.sessionStorage.getItem(WIDGET_CONVERSATION_STORAGE_KEY),
+    ).toBeNull();
+
+    // Re-seed storage and test privacy data deletion clearing.
+    window.sessionStorage.setItem(WIDGET_CONVERSATION_STORAGE_KEY, 'conv-active-7');
+    fireEvent.click(screen.getByRole('button', { name: 'Privacy' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete data' }));
+    expect(deleteConversationData).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => {
+      expect(
+        window.sessionStorage.getItem(WIDGET_CONVERSATION_STORAGE_KEY),
+      ).toBeNull();
+    });
   });
 });

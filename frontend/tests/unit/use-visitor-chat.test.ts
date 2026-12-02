@@ -752,4 +752,125 @@ describe('useVisitorChat', () => {
       expect.objectContaining({ signal: controller.signal }),
     );
   });
+
+  it('maps network failures to localized EN and BN messages while preserving input and client_message_id for retry', async () => {
+    mockedCreateConversation.mockResolvedValue({
+      id: 'conv-net-1',
+      title: 'Website consultation',
+      status: 'active',
+      preferred_language: 'en',
+      messages: [],
+    });
+    mockedSendMessage
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce({
+        id: 'assistant-net-1',
+        role: 'assistant',
+        content: 'We are back online—happy to help!',
+        created_at: '2026-04-01T00:00:02Z',
+        handoff_suggested: false,
+      });
+
+    const { result } = renderHook(() => useVisitorChat());
+    await waitFor(() => expect(mockedFetchPrivacyPolicy).toHaveBeenCalled());
+
+    act(() => {
+      result.current.setInput('Need an e-commerce store');
+    });
+
+    await act(async () => {
+      await result.current.submitMessage();
+    });
+
+    expect(result.current.error).toBe(chatCopy.en.networkError);
+    expect(result.current.error).not.toContain('Failed to fetch');
+    expect(result.current.input).toBe('Need an e-commerce store');
+
+    const firstClientMessageId =
+      mockedSendMessage.mock.calls[0]?.[0].clientMessageId;
+    expect(firstClientMessageId).toBeTruthy();
+
+    // Retry should reuse the same client_message_id and succeed.
+    await act(async () => {
+      await result.current.submitMessage();
+    });
+
+    expect(mockedSendMessage.mock.calls[1]?.[0].clientMessageId).toBe(
+      firstClientMessageId,
+    );
+    expect(result.current.error).toBeNull();
+    expect(result.current.input).toBe('');
+    expect(result.current.messages).toHaveLength(2);
+
+    // Bangla network error localization.
+    mockedSendMessage.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    act(() => {
+      result.current.setLanguagePreference('bn');
+      result.current.setInput('আমাদের ওয়েবসাইট দরকার');
+    });
+
+    await act(async () => {
+      await result.current.submitMessage();
+    });
+
+    expect(result.current.error).toBe(chatCopy.bn.networkError);
+    expect(result.current.input).toBe('আমাদের ওয়েবসাইট দরকার');
+  });
+
+  it('allows sending follow-up messages after handoff submission without reopening handoff form', async () => {
+    mockedCreateConversation.mockResolvedValue({
+      id: 'conv-post-handoff',
+      title: 'Website consultation',
+      status: 'active',
+      preferred_language: 'en',
+      messages: [],
+    });
+    mockedSubmitHandoff.mockResolvedValue({
+      id: 'ho-post-1',
+      conversation_id: 'conv-post-handoff',
+      reason: 'human_requested',
+      status: 'pending',
+    });
+    mockedSendMessage.mockResolvedValue({
+      id: 'assistant-post-1',
+      role: 'assistant',
+      content: 'Your details are with our team. Anything else I can clarify?',
+      created_at: '2026-04-01T00:00:05Z',
+      handoff_suggested: true,
+    });
+
+    const { result } = renderHook(() => useVisitorChat());
+    await waitFor(() => expect(mockedFetchPrivacyPolicy).toHaveBeenCalled());
+
+    await act(async () => {
+      await result.current.openHandoffConversation();
+    });
+
+    act(() => {
+      result.current.setHandoffName('Nadia');
+      result.current.setHandoffEmail('nadia@example.com');
+      result.current.setHandoffConsent(true);
+    });
+
+    await act(async () => {
+      await result.current.submitHandoff();
+    });
+
+    expect(result.current.handoffSubmitted).toBe(true);
+    expect(result.current.showHandoffForm).toBe(false);
+
+    act(() => {
+      result.current.setInput('Can you also share typical website timelines?');
+    });
+
+    await act(async () => {
+      await result.current.submitMessage();
+    });
+
+    expect(result.current.error).toBeNull();
+    expect(result.current.showHandoffForm).toBe(false);
+    expect(result.current.messages.at(-1)?.content).toBe(
+      'Your details are with our team. Anything else I can clarify?',
+    );
+  });
 });

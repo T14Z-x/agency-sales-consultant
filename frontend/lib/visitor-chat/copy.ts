@@ -22,6 +22,8 @@ export const chatCopy = {
     dropZoneTitle: 'Have a visual reference? Share an image',
     english: 'English',
     genericError: 'Something went wrong. Please try again.',
+    networkError:
+      'Unable to reach our server right now. Please check your connection and try again.',
     greeting: 'What are you looking to build or grow?',
     greetingSub:
       'Tell me about your business and goals across branding, marketing, websites, software, or AI automation.',
@@ -116,6 +118,8 @@ export const chatCopy = {
     dropZoneTitle: 'কোনো ভিজ্যুয়াল রেফারেন্স থাকলে ছবি শেয়ার করুন',
     english: 'English',
     genericError: 'সমস্যা হয়েছে। আবার চেষ্টা করুন।',
+    networkError:
+      'এই মুহূর্তে সার্ভারের সাথে সংযোগ করা যাচ্ছে না। আপনার ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।',
     greeting: 'আপনার ব্যবসা নিয়ে কী তৈরি বা বাড়াতে চান?',
     greetingSub:
       'ব্র্যান্ডিং, মার্কেটিং, ওয়েবসাইট, সফটওয়্যার বা এআই অটোমেশন—আপনার লক্ষ্য সম্পর্কে বলুন, আমি গুছিয়ে নিতে সাহায্য করব।',

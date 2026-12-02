@@ -19,6 +19,33 @@ import type { ChatMessage, MessageAttachment } from '@/lib/visitor-chat/types';
 import { useVisitorChat } from '@/lib/visitor-chat/useVisitorChat';
 import styles from './FloatingChatWidget.module.css';
 
+export const WIDGET_CONVERSATION_STORAGE_KEY = 'ai_sales_widget_conversation_id';
+
+function readWidgetConversationId(): string | null {
+  try {
+    const value = window.sessionStorage.getItem(WIDGET_CONVERSATION_STORAGE_KEY);
+    return value && value.trim() ? value.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveWidgetConversationId(id: string): void {
+  try {
+    window.sessionStorage.setItem(WIDGET_CONVERSATION_STORAGE_KEY, id);
+  } catch {
+    // Ignore storage errors in restricted or private browsing contexts.
+  }
+}
+
+function clearWidgetConversationId(): void {
+  try {
+    window.sessionStorage.removeItem(WIDGET_CONVERSATION_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors in restricted or private browsing contexts.
+  }
+}
+
 export interface FloatingChatWidgetProps {
   apiBaseUrl?: string;
   defaultOpen?: boolean;
@@ -39,6 +66,7 @@ export function FloatingChatWidget({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const restoredRef = useRef(false);
 
   const {
     languagePreference,
@@ -75,6 +103,7 @@ export function FloatingChatWidget({
     clearPendingMessageId,
     startNewChat,
     acceptImageFile,
+    loadConversation,
     openHandoffConversation,
     submitMessage,
     submitHandoff,
@@ -83,12 +112,27 @@ export function FloatingChatWidget({
     deleteConversationData,
   } = useVisitorChat({
     apiBaseUrl,
+    onConversationUsed: (id) => {
+      saveWidgetConversationId(id);
+    },
+    onConversationUnavailable: () => {
+      clearWidgetConversationId();
+    },
     onImageCleared: () => {
       if (fileInputRef.current) {
         fileInputRef.current.value = '';
       }
     },
   });
+
+  useEffect(() => {
+    if (restoredRef.current) return;
+    restoredRef.current = true;
+    const savedId = readWidgetConversationId();
+    if (savedId && !conversationId) {
+      void loadConversation(savedId);
+    }
+  }, [conversationId, loadConversation]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -421,7 +465,9 @@ export function FloatingChatWidget({
                   className={styles.toolbarBtn}
                   disabled={sending}
                   onClick={() => {
-                    startNewChat();
+                    if (startNewChat()) {
+                      clearWidgetConversationId();
+                    }
                     setShowPrivacyPanel(false);
                   }}
                   title={copy.newChat}
@@ -499,7 +545,13 @@ export function FloatingChatWidget({
                     <button
                       className={`${styles.privacyActionBtn} ${styles.danger}`}
                       disabled={privacyBusy}
-                      onClick={() => void deleteConversationData()}
+                      onClick={() => {
+                        void deleteConversationData().then((deletedId) => {
+                          if (deletedId) {
+                            clearWidgetConversationId();
+                          }
+                        });
+                      }}
                       type="button"
                     >
                       {isBn ? 'ডেটা মুছুন' : 'Delete data'}
