@@ -348,6 +348,17 @@ def test_untrusted_cross_origin_state_changing_requests_rejected(visitor_env):
 
 def test_production_origin_requirement_and_secure_cookie_attributes(visitor_env, monkeypatch):
     monkeypatch.setattr(settings, "app_env", "production")
+    monkeypatch.setattr(
+        settings,
+        "app_secret_key",
+        "prod-visitor-test-secret-with-high-entropy-9876543210!",
+    )
+    monkeypatch.setattr(
+        settings,
+        "database_url",
+        "postgresql+psycopg://prod_user:s3cure_pw@db.internal.agency:5432/ai_sales_prod",
+    )
+    monkeypatch.setattr(settings, "allowed_origins", "https://agency.example.com")
 
     with TestClient(app, base_url="https://testserver") as client:
         # Missing both Origin and Referer in production -> 403
@@ -357,7 +368,7 @@ def test_production_origin_requirement_and_secure_cookie_attributes(visitor_env,
         create_res = client.post(
             "/api/conversations",
             json={},
-            headers={"Origin": "http://localhost:3000"},
+            headers={"Origin": "https://agency.example.com"},
         )
         assert create_res.status_code == 200
         set_cookie = create_res.headers.get("set-cookie", "")
@@ -368,7 +379,7 @@ def test_production_origin_requirement_and_secure_cookie_attributes(visitor_env,
         # Revocation in production clears cookie with Secure attribute
         revoke_res = client.post(
             "/api/visitor/session/revoke",
-            headers={"Origin": "http://localhost:3000"},
+            headers={"Origin": "https://agency.example.com"},
         )
         assert revoke_res.status_code == 200
         del_cookie = revoke_res.headers.get("set-cookie", "")
@@ -440,3 +451,88 @@ def test_explicit_rotation_concurrent_rotation_failure_and_handoff_retry(visitor
             rotate_visitor_session(db, resp, sess)
         assert exc_info.value.status_code == 401
         assert "set-cookie" not in resp.headers
+
+
+def test_post_handoff_message_succeeds_with_rotated_session_and_rejects_old_token(
+    visitor_env, monkeypatch
+):
+    SessionLocal = visitor_env
+    from app.models import HandoffRequest
+
+    monkeypatch.setattr(
+        "app.main.generate_reply",
+        lambda *args, **kwargs: "Happy to keep helping while our team reviews your request.",
+    )
+
+    with TestClient(app) as client:
+        conv_id = client.post(
+            "/api/conversations",
+            json={"title": "Post-handoff continuity", "preferred_language": "en"},
+        ).json()["id"]
+        pre_handoff_token = client.cookies.get(VISITOR_SESSION_COOKIE_NAME)
+        assert pre_handoff_token
+
+        turn_1 = client.post(
+            f"/api/conversations/{conv_id}/messages",
+            json={
+                "content": "We need a custom web app and want to talk to your team.",
+                "client_message_id": "post-ho-turn-1",
+            },
+        )
+        assert turn_1.status_code == 200
+
+        handoff_res = client.post(
+            f"/api/conversations/{conv_id}/handoff",
+            json={
+                "reason": "human_requested",
+                "contact_name": "Nadia",
+                "contact_email": "nadia@example.com",
+                "follow_up_consent": True,
+                "policy_version": "privacy_policy_v1",
+            },
+        )
+        assert handoff_res.status_code == 200
+        handoff_id = handoff_res.json()["id"]
+
+        rotated_token = client.cookies.get(VISITOR_SESSION_COOKIE_NAME)
+        assert rotated_token and rotated_token != pre_handoff_token
+
+        # Old pre-rotation session token must be rejected.
+        with TestClient(app) as stale_client:
+            stale_client.cookies.set(VISITOR_SESSION_COOKIE_NAME, pre_handoff_token)
+            stale_res = stale_client.post(
+                f"/api/conversations/{conv_id}/messages",
+                json={
+                    "content": "Attempt with stale cookie",
+                    "client_message_id": "post-ho-stale",
+                },
+            )
+            assert stale_res.status_code == 401
+
+        # Follow-up message with rotated cookie succeeds and keeps conversation active.
+        turn_2 = client.post(
+            f"/api/conversations/{conv_id}/messages",
+            json={
+                "content": "One more question: do you also support integrations?",
+                "client_message_id": "post-ho-turn-2",
+            },
+        )
+        assert turn_2.status_code == 200
+        assert (
+            turn_2.json()["content"]
+            == "Happy to keep helping while our team reviews your request."
+        )
+
+        fetched = client.get(f"/api/conversations/{conv_id}")
+        assert fetched.status_code == 200
+        body = fetched.json()
+        assert body["status"] == "active"
+        assert len(body["messages"]) == 4
+
+        with SessionLocal() as db:
+            handoff = db.scalar(
+                select(HandoffRequest).where(HandoffRequest.id == handoff_id)
+            )
+            assert handoff is not None
+            assert handoff.status == "open"
+            assert handoff.contact_email == "nadia@example.com"

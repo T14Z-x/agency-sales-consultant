@@ -13,12 +13,21 @@ __pycache__/
 htmlcov/
 
 # Node
-frontend/node_modules/
-frontend/.next/
-frontend/.next-dev/
-frontend/out/
-frontend/coverage/
-frontend/npm-debug.log*
+node_modules/
+**/node_modules/
+.next/
+**/.next/
+.next-dev/
+**/.next-dev/
+.next-e2e/
+**/.next-e2e/
+.next-e2e-live/
+**/.next-e2e-live/
+out/
+**/out/
+coverage/
+**/coverage/
+npm-debug.log*
 
 # Environment
 .env
@@ -39,3 +48,19 @@ uploads/
 .DS_Store
 .vscode/
 .copilot/
+
+# Local AI coding-agent skills
+.agents/
+
+# TypeScript incremental build metadata
+*.tsbuildinfo
+
+# Playwright test outputs
+playwright-report/
+playwright-report-live/
+test-results/
+blob-report/
+**/playwright-report/
+**/playwright-report-live/
+**/test-results/
+**/blob-report/

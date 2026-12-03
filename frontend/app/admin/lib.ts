@@ -8,7 +8,26 @@ export type AdminUser = {
   email: string;
   full_name: string;
   role: AdminRole;
+  is_active?: boolean;
+  must_change_password?: boolean;
   last_login_at: string | null;
+};
+
+export type AdminUserListItem = {
+  id: string;
+  email: string;
+  full_name: string;
+  role: AdminRole;
+  is_active: boolean;
+  must_change_password: boolean;
+  created_at: string;
+  last_login_at: string | null;
+  active_session_count: number;
+};
+
+export type AdminSessionRevokeResponse = {
+  user_id: string;
+  revoked_sessions: number;
 };
 
 export type AdminConversationSummary = {
@@ -289,12 +308,72 @@ export type RetentionRunResponse = {
   storage_deletions_failed: number;
 };
 
+export type PromptVersionItem = {
+  id: string;
+  style_key: string;
+  version: number;
+  title: string;
+  description: string | null;
+  tone_instruction: string;
+  language_auto: string;
+  language_en: string;
+  language_bn: string;
+  status: 'draft' | 'approved' | 'published' | 'archived';
+  validation_passed: boolean;
+  test_passed: boolean;
+  last_tested_at: string | null;
+  change_note: string | null;
+  created_by: string | null;
+  approved_by: string | null;
+  published_by: string | null;
+  created_at: string;
+  approved_at: string | null;
+  published_at: string | null;
+};
+
+export type PromptOverviewResponse = {
+  active_style_key: string;
+  active_version_id: string | null;
+  fallback_active: boolean;
+  fallback_reason: string | null;
+  protected_core_rules: string;
+  versions: PromptVersionItem[];
+};
+
+export type PromptValidateResponse = {
+  version_id: string;
+  validation_passed: boolean;
+  errors: string[];
+};
+
+export type PromptPreviewResponse = {
+  version_id: string;
+  preferred_language: 'auto' | 'en' | 'bn';
+  assembled_system_instruction: string;
+};
+
+export type PromptTestCheck = {
+  name: string;
+  passed: boolean;
+  detail: string;
+};
+
+export type PromptTestResponse = {
+  version_id: string;
+  test_passed: boolean;
+  checks: PromptTestCheck[];
+  live_test_executed: boolean;
+  live_sample_reply: string | null;
+};
+
 export class AdminApiError extends Error {
   status: number;
+  code?: string;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, code?: string) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -313,13 +392,17 @@ export async function adminFetch<T>(
 
   if (!response.ok) {
     const body = (await response.json().catch(() => ({}))) as {
-      detail?: string | { message?: string };
+      detail?: string | { message?: string; code?: string };
     };
     const message =
       typeof body.detail === 'string'
         ? body.detail
         : body.detail?.message ?? `Request failed (${response.status})`;
-    throw new AdminApiError(response.status, message);
+    const code =
+      typeof body.detail === 'object' && body.detail !== null
+        ? body.detail.code
+        : undefined;
+    throw new AdminApiError(response.status, message, code);
   }
 
   return (await response.json()) as T;

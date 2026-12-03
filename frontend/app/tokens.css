@@ -1,0 +1,178 @@
+/* ==========================================================================
+ * Shared Design Tokens — AI Sales Consultant (Visitor + Admin)
+ * Direction: Editorial B2B SaaS · Warm Alabaster, Deep Spruce & Carbon Slate
+ * ========================================================================== */
+
+:root {
+  color-scheme: light;
+
+  /* Surfaces */
+  --bg-canvas: #f6f7f5;
+  --bg-sidebar: #eff1ee;
+  --bg-surface: #ffffff;
+  --bg-surface-subtle: #f1f3f0;
+  --bg-hover: rgba(17, 24, 39, 0.045);
+  --bg-overlay: rgba(246, 247, 245, 0.9);
+  --bg-scrim: rgba(17, 24, 39, 0.36);
+
+  /* Typography colors (WCAG AA >= 4.5:1 on surfaces) */
+  --text-primary: #111827;
+  --text-secondary: #4b5563;
+  --text-muted: #6b7280;
+
+  /* Borders */
+  --border-subtle: #e4e7e3;
+  --border-strong: #cbd2cc;
+
+  /* Brand — Deep Spruce (consistent identity across light & dark) */
+  --brand-primary: #0f5d4e;
+  --brand-hover: #0b4a3e;
+  --brand-soft: rgba(15, 93, 78, 0.09);
+  --brand-border: rgba(15, 93, 78, 0.28);
+  --brand-text: #0f5d4e;
+  --on-brand: #ffffff;
+
+  /* Selective Human-Handoff Accent — Terracotta */
+  --cta-warm: #b8531e;
+  --cta-warm-hover: #9a4417;
+  --cta-warm-soft: rgba(184, 83, 30, 0.1);
+  --cta-warm-border: rgba(184, 83, 30, 0.28);
+  --on-cta-warm: #ffffff;
+
+  /* Semantic Status Colors */
+  --status-success: #15803d;
+  --status-success-soft: #ecfdf3;
+  --status-success-border: rgba(21, 128, 61, 0.28);
+
+  --status-warning: #b45309;
+  --status-warning-soft: #fffbeb;
+  --status-warning-border: rgba(180, 83, 9, 0.28);
+
+  --status-danger: #b91c1c;
+  --status-danger-soft: #fef2f2;
+  --status-danger-border: rgba(185, 28, 28, 0.28);
+
+  --status-info: #1d4ed8;
+  --status-info-soft: #eff6ff;
+  --status-info-border: rgba(29, 78, 216, 0.26);
+
+  /* Focus */
+  --focus-ring: #0f5d4e;
+  --focus-ring-soft: rgba(15, 93, 78, 0.18);
+
+  /* Chart Palette */
+  --chart-1: #0f5d4e;
+  --chart-2: #1d4ed8;
+  --chart-3: #b8531e;
+  --chart-4: #4b5563;
+
+  /* Spacing Scale (4px base) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+
+  /* Typography */
+  --font-display:
+    "Plus Jakarta Sans", "Inter", "Noto Sans Bengali", ui-sans-serif,
+    system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-sans:
+    "Inter", "Noto Sans Bengali", ui-sans-serif, system-ui, -apple-system,
+    BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono:
+    "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+    monospace;
+
+  /* Border Radius */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+  --radius-pill: 9999px;
+
+  /* Elevation — hairline borders by default; shadows reserved for floating layers */
+  --shadow-none: none;
+  --shadow-sm: 0 1px 2px rgba(17, 24, 39, 0.05);
+  --shadow-float:
+    0 8px 24px rgba(17, 24, 39, 0.08),
+    0 1px 3px rgba(17, 24, 39, 0.05);
+
+  /* Motion */
+  --duration-fast: 140ms;
+  --duration-normal: 200ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Surfaces — Carbon Slate */
+  --bg-canvas: #0e1116;
+  --bg-sidebar: #12161d;
+  --bg-surface: #161b24;
+  --bg-surface-subtle: #1c222d;
+  --bg-hover: rgba(243, 244, 246, 0.05);
+  --bg-overlay: rgba(14, 17, 22, 0.88);
+  --bg-scrim: rgba(0, 0, 0, 0.56);
+
+  /* Typography colors (WCAG AA >= 4.5:1 on Carbon Slate) */
+  --text-primary: #f3f4f6;
+  --text-secondary: #9ca3af;
+  --text-muted: #848e9e;
+
+  /* Borders */
+  --border-subtle: #242b38;
+  --border-strong: #333d4f;
+
+  /* Brand — Consistent Spruce identity adapted for Dark Surfaces */
+  --brand-primary: #2fb39a;
+  --brand-hover: #45c7ae;
+  --brand-soft: rgba(47, 179, 154, 0.14);
+  --brand-border: rgba(47, 179, 154, 0.34);
+  --brand-text: #45c7ae;
+  --on-brand: #071a16;
+
+  /* Selective Human-Handoff Accent — Terracotta */
+  --cta-warm: #e07a42;
+  --cta-warm-hover: #eb8e5b;
+  --cta-warm-soft: rgba(224, 122, 66, 0.14);
+  --cta-warm-border: rgba(224, 122, 66, 0.34);
+  --on-cta-warm: #1a0c05;
+
+  /* Semantic Status Colors */
+  --status-success: #4ade80;
+  --status-success-soft: rgba(74, 222, 128, 0.12);
+  --status-success-border: rgba(74, 222, 128, 0.3);
+
+  --status-warning: #fbbf24;
+  --status-warning-soft: rgba(251, 191, 36, 0.12);
+  --status-warning-border: rgba(251, 191, 36, 0.3);
+
+  --status-danger: #f87171;
+  --status-danger-soft: rgba(248, 113, 113, 0.14);
+  --status-danger-border: rgba(248, 113, 113, 0.34);
+
+  --status-info: #60a5fa;
+  --status-info-soft: rgba(96, 165, 250, 0.14);
+  --status-info-border: rgba(96, 165, 250, 0.3);
+
+  /* Focus */
+  --focus-ring: #2fb39a;
+  --focus-ring-soft: rgba(47, 179, 154, 0.22);
+
+  /* Chart Palette */
+  --chart-1: #2fb39a;
+  --chart-2: #60a5fa;
+  --chart-3: #e07a42;
+  --chart-4: #9ca3af;
+
+  /* Elevation */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.24);
+  --shadow-float:
+    0 12px 32px rgba(0, 0, 0, 0.38),
+    0 1px 3px rgba(0, 0, 0, 0.24);
+}

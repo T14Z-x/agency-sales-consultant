@@ -9,12 +9,14 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     String,
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -84,6 +86,20 @@ class Message(Base):
             "sequence_no",
             name="uq_messages_conversation_sequence",
         ),
+        Index(
+            "uq_messages_reply_to_message_id",
+            "reply_to_message_id",
+            unique=True,
+            sqlite_where=text("reply_to_message_id IS NOT NULL"),
+            postgresql_where=text("reply_to_message_id IS NOT NULL"),
+        ),
+        Index(
+            "ix_messages_processing_status_lease",
+            "processing_status",
+            "processing_lease_expires_at",
+            sqlite_where=text("processing_status = 'in_progress'"),
+            postgresql_where=text("processing_status = 'in_progress'"),
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, index=True)
@@ -91,6 +107,24 @@ class Message(Base):
     sequence_no: Mapped[int] = mapped_column(Integer, nullable=False)
     role: Mapped[str] = mapped_column(String(32), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
+    reply_to_message_id: Mapped[Optional[str]] = mapped_column(
+        ForeignKey("messages.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    processing_status: Mapped[str] = mapped_column(
+        String(16),
+        default="completed",
+        server_default="completed",
+        nullable=False,
+    )
+    processing_lease_expires_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    processing_lease_token: Mapped[Optional[str]] = mapped_column(
+        String(64),
+        nullable=True,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
@@ -141,6 +175,7 @@ class AdminUser(Base):
     full_name: Mapped[str] = mapped_column(String(255), nullable=False)
     role: Mapped[str] = mapped_column(String(16), nullable=False, default="operator")
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    must_change_password: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
@@ -605,6 +640,63 @@ class StorageDeletionJob(Base):
         nullable=False,
     )
     completed_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+
+class PromptVersion(Base):
+    __tablename__ = "prompt_versions"
+    __table_args__ = (
+        UniqueConstraint("style_key", "version", name="uq_prompt_versions_style_version"),
+        Index(
+            "uq_prompt_versions_one_published_per_style",
+            "style_key",
+            unique=True,
+            sqlite_where=text("status = 'published'"),
+            postgresql_where=text("status = 'published'"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    style_key: Mapped[str] = mapped_column(String(32), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    title: Mapped[str] = mapped_column(String(120), nullable=False)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    tone_instruction: Mapped[str] = mapped_column(Text, nullable=False)
+    language_auto: Mapped[str] = mapped_column(Text, nullable=False)
+    language_en: Mapped[str] = mapped_column(Text, nullable=False)
+    language_bn: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="draft")
+    validation_passed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    test_passed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    last_tested_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    change_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_by: Mapped[Optional[str]] = mapped_column(
+        ForeignKey("admin_users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    approved_by: Mapped[Optional[str]] = mapped_column(
+        ForeignKey("admin_users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    published_by: Mapped[Optional[str]] = mapped_column(
+        ForeignKey("admin_users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+    approved_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    published_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True),
         nullable=True,
     )

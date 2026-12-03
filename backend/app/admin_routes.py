@@ -7,13 +7,15 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, text, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.admin_auth import (
     clear_session_cookie,
     create_admin_session,
     get_current_admin_session,
+    hash_password,
     record_audit_event,
     require_admin,
     require_operator,
@@ -38,8 +40,25 @@ from app.models import (
     MessageAttachment as MessageAttachmentRecord,
     PrivacyRequest as PrivacyRequestRecord,
     ProfileFact as ProfileFactRecord,
+    PromptVersion as PromptVersionRecord,
     RateLimitEvent,
     ServiceCatalog as ServiceCatalogRecord,
+)
+from app.llm_adapter import CORE_SYSTEM_RULES
+from app.prompts_manager import (
+    KEY_ACTIVE_PROMPT_STYLE,
+    KEY_ACTIVE_PROMPT_VERSION_ID,
+    MAX_CHANGE_NOTE_CHARS,
+    MAX_DESCRIPTION_CHARS,
+    PromptLifecycleError,
+    build_prompt_preview,
+    get_prompt_runtime_status,
+    publish_prompt_version,
+    rollback_prompt_version,
+    run_offline_prompt_tests,
+    run_optional_live_prompt_test,
+    validate_prompt_fields,
+    validate_style_key,
 )
 from app.rate_limit import (
     cleanup_expired_rate_limit_counters,
@@ -53,7 +72,7 @@ from app.retention import (
     run_retention_cleanup,
 )
 from app.sales_intelligence import recompute_lead_intelligence
-from app.storage import StorageError, delete_image
+from app.storage import StorageError, delete_image, read_image_bytes
 from app.usage_controls import (
     KEY_DAILY_CAP,
     KEY_INPUT_COST,
@@ -76,6 +95,8 @@ class AdminUserResponse(BaseModel):
     email: str
     full_name: str
     role: Literal["admin", "operator"]
+    is_active: bool = True
+    must_change_password: bool = False
     last_login_at: datetime | None = None
 
 
@@ -355,6 +376,8 @@ def _serialize_user(user: AdminUser) -> AdminUserResponse:
         email=user.email,
         full_name=user.full_name,
         role=role,
+        is_active=user.is_active,
+        must_change_password=user.must_change_password,
         last_login_at=user.last_login_at,
     )
 
@@ -441,8 +464,8 @@ def admin_logout(
 
 
 @router.get("/auth/me", response_model=AdminUserResponse)
-def admin_me(current_user: AdminUser = Depends(require_operator)):
-    return _serialize_user(current_user)
+def admin_me(session_record: AdminSession = Depends(get_current_admin_session)):
+    return _serialize_user(session_record.user)
 
 
 @router.get("/overview", response_model=AdminOverviewResponse)
@@ -620,7 +643,7 @@ def get_admin_conversation(
                 mime_type=att.mime_type,
                 original_filename=att.original_filename,
                 size_bytes=att.size_bytes,
-                url=f"/api/conversations/{att.conversation_id}/attachments/{att.id}",
+                url=f"/api/admin/conversations/{att.conversation_id}/attachments/{att.id}",
                 visual_summary=att.visual_summary,
             )
         messages.append(
@@ -641,6 +664,40 @@ def get_admin_conversation(
         preferred_language=conversation.preferred_language,
         created_at=conversation.created_at,
         messages=messages,
+    )
+
+
+@router.get("/conversations/{conversation_id}/attachments/{attachment_id}")
+def get_admin_attachment(
+    conversation_id: str,
+    attachment_id: str,
+    _: AdminUser = Depends(require_operator),
+    db: Session = Depends(get_db),
+):
+    attachment = db.scalar(
+        select(MessageAttachmentRecord).where(
+            MessageAttachmentRecord.id == attachment_id,
+            MessageAttachmentRecord.conversation_id == conversation_id,
+        )
+    )
+    if attachment is None:
+        raise HTTPException(status_code=404, detail="Attachment not found")
+
+    try:
+        data = read_image_bytes(attachment.storage_key)
+    except (FileNotFoundError, StorageError) as error:
+        raise HTTPException(
+            status_code=404, detail="Attachment file not found"
+        ) from error
+
+    return Response(
+        content=data,
+        media_type=attachment.mime_type,
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Content-Disposition": "inline",
+            "Cache-Control": "private, no-store",
+        },
     )
 
 
@@ -1869,3 +1926,959 @@ def run_admin_retention_cleanup(
         storage_deletions_completed=summary.storage_deletions_completed,
         storage_deletions_failed=summary.storage_deletions_failed,
     )
+
+
+# ---------------------------------------------------------------------------
+# Prompt / Tone Management (ISS-06 Phase 2)
+# ---------------------------------------------------------------------------
+
+
+class PromptVersionItem(BaseModel):
+    id: str
+    style_key: str
+    version: int
+    title: str
+    description: str | None = None
+    tone_instruction: str
+    language_auto: str
+    language_en: str
+    language_bn: str
+    status: str
+    validation_passed: bool
+    test_passed: bool
+    last_tested_at: datetime | None = None
+    change_note: str | None = None
+    created_by: str | None = None
+    approved_by: str | None = None
+    published_by: str | None = None
+    created_at: datetime
+    approved_at: datetime | None = None
+    published_at: datetime | None = None
+
+
+class PromptOverviewResponse(BaseModel):
+    active_style_key: str
+    active_version_id: str | None = None
+    fallback_active: bool
+    fallback_reason: str | None = None
+    protected_core_rules: str
+    versions: list[PromptVersionItem]
+
+
+class PromptVersionCreateRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=MAX_DESCRIPTION_CHARS)
+    tone_instruction: str = Field(min_length=1)
+    language_auto: str = Field(min_length=1)
+    language_en: str = Field(min_length=1)
+    language_bn: str = Field(min_length=1)
+    change_note: str | None = Field(default=None, max_length=MAX_CHANGE_NOTE_CHARS)
+
+
+class PromptVersionUpdateRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=MAX_DESCRIPTION_CHARS)
+    tone_instruction: str | None = Field(default=None, min_length=1)
+    language_auto: str | None = Field(default=None, min_length=1)
+    language_en: str | None = Field(default=None, min_length=1)
+    language_bn: str | None = Field(default=None, min_length=1)
+    change_note: str | None = Field(default=None, max_length=MAX_CHANGE_NOTE_CHARS)
+
+
+class PromptValidateResponse(BaseModel):
+    version_id: str
+    validation_passed: bool
+    errors: list[str]
+
+
+class PromptPreviewRequest(BaseModel):
+    preferred_language: Literal["auto", "en", "bn"] = "auto"
+    sample_sales_context: str | None = None
+    has_image: bool = False
+
+
+class PromptPreviewResponse(BaseModel):
+    version_id: str
+    preferred_language: Literal["auto", "en", "bn"]
+    assembled_system_instruction: str
+
+
+class PromptTestRequest(BaseModel):
+    run_live_test: bool = False
+
+
+class PromptTestCheck(BaseModel):
+    name: str
+    passed: bool
+    detail: str
+
+
+class PromptTestResponse(BaseModel):
+    version_id: str
+    test_passed: bool
+    checks: list[PromptTestCheck]
+    live_test_executed: bool = False
+    live_sample_reply: str | None = None
+
+
+def _serialize_prompt_version(row: PromptVersionRecord) -> PromptVersionItem:
+    return PromptVersionItem(
+        id=row.id,
+        style_key=row.style_key,
+        version=row.version,
+        title=row.title,
+        description=row.description,
+        tone_instruction=row.tone_instruction,
+        language_auto=row.language_auto,
+        language_en=row.language_en,
+        language_bn=row.language_bn,
+        status=row.status,
+        validation_passed=row.validation_passed,
+        test_passed=row.test_passed,
+        last_tested_at=row.last_tested_at,
+        change_note=row.change_note,
+        created_by=row.created_by,
+        approved_by=row.approved_by,
+        published_by=row.published_by,
+        created_at=row.created_at,
+        approved_at=row.approved_at,
+        published_at=row.published_at,
+    )
+
+
+@router.get("/prompts", response_model=PromptOverviewResponse)
+def list_prompts(
+    _: AdminUser = Depends(require_operator),
+    db: Session = Depends(get_db),
+):
+    fallback_active, fallback_reason, active_version_id = get_prompt_runtime_status(db)
+    active_style_row = db.get(AppSetting, KEY_ACTIVE_PROMPT_STYLE)
+    versions = list(
+        db.scalars(
+            select(PromptVersionRecord).order_by(
+                PromptVersionRecord.style_key.asc(),
+                PromptVersionRecord.version.desc(),
+            )
+        ).all()
+    )
+    return PromptOverviewResponse(
+        active_style_key=(
+            active_style_row.value
+            if not fallback_active and active_style_row is not None and active_style_row.value
+            else settings.llm_prompt_style
+        ),
+        active_version_id=None if fallback_active else active_version_id,
+        fallback_active=fallback_active,
+        fallback_reason=fallback_reason,
+        protected_core_rules=CORE_SYSTEM_RULES,
+        versions=[_serialize_prompt_version(v) for v in versions],
+    )
+
+
+@router.get("/prompts/versions/{version_id}", response_model=PromptVersionItem)
+def get_prompt_version(
+    version_id: str,
+    _: AdminUser = Depends(require_operator),
+    db: Session = Depends(get_db),
+):
+    row = db.get(PromptVersionRecord, version_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Prompt version not found")
+    return _serialize_prompt_version(row)
+
+
+@router.get("/prompts/{style_key}", response_model=list[PromptVersionItem])
+def list_prompt_versions_by_style(
+    style_key: str,
+    _: AdminUser = Depends(require_operator),
+    db: Session = Depends(get_db),
+):
+    try:
+        normalized = validate_style_key(style_key)
+    except PromptLifecycleError as err:
+        raise HTTPException(status_code=err.status_code, detail=err.detail) from err
+    rows = list(
+        db.scalars(
+            select(PromptVersionRecord)
+            .where(PromptVersionRecord.style_key == normalized)
+            .order_by(PromptVersionRecord.version.desc())
+        ).all()
+    )
+    if not rows:
+        raise HTTPException(status_code=404, detail="Prompt style not found")
+    return [_serialize_prompt_version(r) for r in rows]
+
+
+@router.post(
+    "/prompts/{style_key}/versions",
+    response_model=PromptVersionItem,
+    status_code=201,
+)
+def create_prompt_draft(
+    style_key: str,
+    payload: PromptVersionCreateRequest,
+    _: None = Depends(require_origin_check),
+    current_admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    try:
+        normalized = validate_style_key(style_key)
+    except PromptLifecycleError as err:
+        raise HTTPException(status_code=err.status_code, detail=err.detail) from err
+
+    valid, val_errors = validate_prompt_fields(
+        style_key=normalized,
+        title=payload.title,
+        tone_instruction=payload.tone_instruction,
+        language_auto=payload.language_auto,
+        language_en=payload.language_en,
+        language_bn=payload.language_bn,
+    )
+    if not valid:
+        raise HTTPException(status_code=422, detail=" ".join(val_errors))
+
+    latest_version = db.scalar(
+        select(func.max(PromptVersionRecord.version)).where(
+            PromptVersionRecord.style_key == normalized
+        )
+    )
+    next_version = int(latest_version or 0) + 1
+    row = PromptVersionRecord(
+        id=uuid.uuid4().hex,
+        style_key=normalized,
+        version=next_version,
+        title=payload.title.strip(),
+        description=payload.description.strip() if payload.description else None,
+        tone_instruction=payload.tone_instruction.strip(),
+        language_auto=payload.language_auto.strip(),
+        language_en=payload.language_en.strip(),
+        language_bn=payload.language_bn.strip(),
+        status="draft",
+        validation_passed=True,
+        test_passed=False,
+        change_note=payload.change_note.strip() if payload.change_note else None,
+        created_by=current_admin.id,
+        created_at=datetime.now(timezone.utc),
+    )
+    db.add(row)
+    record_audit_event(
+        db,
+        actor_user_id=current_admin.id,
+        action="prompt.draft_created",
+        entity_type="prompt_version",
+        entity_id=row.id,
+        metadata={"style_key": normalized, "version": next_version},
+    )
+    db.commit()
+    db.refresh(row)
+    return _serialize_prompt_version(row)
+
+
+@router.patch("/prompts/versions/{version_id}", response_model=PromptVersionItem)
+def update_prompt_draft(
+    version_id: str,
+    payload: PromptVersionUpdateRequest,
+    _: None = Depends(require_origin_check),
+    current_admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    row = db.scalar(
+        select(PromptVersionRecord)
+        .where(PromptVersionRecord.id == version_id)
+        .with_for_update()
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail="Prompt version not found")
+    if row.status != "draft":
+        raise HTTPException(
+            status_code=409,
+            detail=f"Only draft versions can be edited (current status: {row.status}).",
+        )
+
+    new_title = payload.title.strip() if payload.title is not None else row.title
+    new_tone = (
+        payload.tone_instruction.strip()
+        if payload.tone_instruction is not None
+        else row.tone_instruction
+    )
+    new_auto = (
+        payload.language_auto.strip()
+        if payload.language_auto is not None
+        else row.language_auto
+    )
+    new_en = (
+        payload.language_en.strip()
+        if payload.language_en is not None
+        else row.language_en
+    )
+    new_bn = (
+        payload.language_bn.strip()
+        if payload.language_bn is not None
+        else row.language_bn
+    )
+
+    valid, val_errors = validate_prompt_fields(
+        style_key=row.style_key,
+        title=new_title,
+        tone_instruction=new_tone,
+        language_auto=new_auto,
+        language_en=new_en,
+        language_bn=new_bn,
+    )
+    if not valid:
+        raise HTTPException(status_code=422, detail=" ".join(val_errors))
+
+    row.title = new_title
+    if payload.description is not None:
+        row.description = payload.description.strip() or None
+    row.tone_instruction = new_tone
+    row.language_auto = new_auto
+    row.language_en = new_en
+    row.language_bn = new_bn
+    if payload.change_note is not None:
+        row.change_note = payload.change_note.strip() or None
+    row.validation_passed = True
+    row.test_passed = False
+    row.last_tested_at = None
+
+    record_audit_event(
+        db,
+        actor_user_id=current_admin.id,
+        action="prompt.draft_updated",
+        entity_type="prompt_version",
+        entity_id=row.id,
+        metadata={"style_key": row.style_key, "version": row.version},
+    )
+    db.commit()
+    db.refresh(row)
+    return _serialize_prompt_version(row)
+
+
+@router.post("/prompts/versions/{version_id}/validate", response_model=PromptValidateResponse)
+def validate_prompt_version(
+    version_id: str,
+    _: None = Depends(require_origin_check),
+    current_admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    row = db.get(PromptVersionRecord, version_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Prompt version not found")
+
+    valid, val_errors = validate_prompt_fields(
+        style_key=row.style_key,
+        title=row.title,
+        tone_instruction=row.tone_instruction,
+        language_auto=row.language_auto,
+        language_en=row.language_en,
+        language_bn=row.language_bn,
+    )
+    row.validation_passed = valid
+    record_audit_event(
+        db,
+        actor_user_id=current_admin.id,
+        action="prompt.validated",
+        entity_type="prompt_version",
+        entity_id=row.id,
+        metadata={"validation_passed": valid, "errors": val_errors},
+    )
+    db.commit()
+    return PromptValidateResponse(
+        version_id=row.id,
+        validation_passed=valid,
+        errors=val_errors,
+    )
+
+
+@router.post("/prompts/versions/{version_id}/preview", response_model=PromptPreviewResponse)
+def preview_prompt_version(
+    version_id: str,
+    payload: PromptPreviewRequest,
+    _: None = Depends(require_origin_check),
+    current_admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    row = db.get(PromptVersionRecord, version_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Prompt version not found")
+
+    assembled = build_prompt_preview(
+        row,
+        preferred_language=payload.preferred_language,
+        sample_sales_context=payload.sample_sales_context,
+        has_image=payload.has_image,
+    )
+    record_audit_event(
+        db,
+        actor_user_id=current_admin.id,
+        action="prompt.previewed",
+        entity_type="prompt_version",
+        entity_id=row.id,
+        metadata={"preferred_language": payload.preferred_language},
+    )
+    db.commit()
+    return PromptPreviewResponse(
+        version_id=row.id,
+        preferred_language=payload.preferred_language,
+        assembled_system_instruction=assembled,
+    )
+
+
+@router.post("/prompts/versions/{version_id}/test", response_model=PromptTestResponse)
+def test_prompt_version(
+    version_id: str,
+    payload: PromptTestRequest,
+    _: None = Depends(require_origin_check),
+    current_admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    row = db.scalar(
+        select(PromptVersionRecord)
+        .where(PromptVersionRecord.id == version_id)
+        .with_for_update()
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail="Prompt version not found")
+
+    offline_passed, checks = run_offline_prompt_tests(row)
+    live_executed = False
+    live_reply: str | None = None
+    overall_passed = offline_passed
+
+    if offline_passed and payload.run_live_test:
+        try:
+            live_res = run_optional_live_prompt_test(db, row)
+            live_executed = True
+            live_reply = live_res["sample_reply"]
+            checks.append(
+                {
+                    "name": "live_gemini_smoke_test",
+                    "passed": live_res["passed"],
+                    "detail": "Live Gemini test returned a validated JSON reply.",
+                }
+            )
+            overall_passed = overall_passed and bool(live_res["passed"])
+        except PromptLifecycleError as err:
+            raise HTTPException(status_code=err.status_code, detail=err.detail) from err
+
+    row.validation_passed = checks[0]["passed"]
+    row.test_passed = overall_passed
+    row.last_tested_at = datetime.now(timezone.utc) if overall_passed else None
+
+    record_audit_event(
+        db,
+        actor_user_id=current_admin.id,
+        action="prompt.tested",
+        entity_type="prompt_version",
+        entity_id=row.id,
+        metadata={
+            "test_passed": overall_passed,
+            "live_test_executed": live_executed,
+        },
+    )
+    db.commit()
+    return PromptTestResponse(
+        version_id=row.id,
+        test_passed=overall_passed,
+        checks=[PromptTestCheck(**c) for c in checks],
+        live_test_executed=live_executed,
+        live_sample_reply=live_reply,
+    )
+
+
+@router.post("/prompts/versions/{version_id}/approve", response_model=PromptVersionItem)
+def approve_prompt_version(
+    version_id: str,
+    _: None = Depends(require_origin_check),
+    current_admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    row = db.scalar(
+        select(PromptVersionRecord)
+        .where(PromptVersionRecord.id == version_id)
+        .with_for_update()
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail="Prompt version not found")
+    if row.status != "draft":
+        raise HTTPException(
+            status_code=409,
+            detail=f"Only draft versions can be approved (current status: {row.status}).",
+        )
+    if not row.validation_passed or not row.test_passed:
+        raise HTTPException(
+            status_code=409,
+            detail="Prompt version must pass validation and offline tests before approval.",
+        )
+
+    now = datetime.now(timezone.utc)
+    row.status = "approved"
+    row.approved_by = current_admin.id
+    row.approved_at = now
+    record_audit_event(
+        db,
+        actor_user_id=current_admin.id,
+        action="prompt.approved",
+        entity_type="prompt_version",
+        entity_id=row.id,
+        metadata={"style_key": row.style_key, "version": row.version},
+    )
+    db.commit()
+    db.refresh(row)
+    return _serialize_prompt_version(row)
+
+
+@router.post("/prompts/versions/{version_id}/publish", response_model=PromptVersionItem)
+def publish_prompt_version_endpoint(
+    version_id: str,
+    _: None = Depends(require_origin_check),
+    current_admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    try:
+        target, previous_version_id = publish_prompt_version(
+            db,
+            version_id=version_id,
+            actor_user_id=current_admin.id,
+        )
+        record_audit_event(
+            db,
+            actor_user_id=current_admin.id,
+            action="prompt.published",
+            entity_type="prompt_version",
+            entity_id=target.id,
+            metadata={
+                "style_key": target.style_key,
+                "version": target.version,
+                "previous_version_id": previous_version_id,
+            },
+        )
+        db.commit()
+    except PromptLifecycleError as err:
+        db.rollback()
+        raise HTTPException(status_code=err.status_code, detail=err.detail) from err
+    except IntegrityError as err:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Concurrent prompt publish conflict. Please retry.",
+        ) from err
+    db.refresh(target)
+    return _serialize_prompt_version(target)
+
+
+@router.post("/prompts/versions/{version_id}/rollback", response_model=PromptVersionItem)
+def rollback_prompt_version_endpoint(
+    version_id: str,
+    _: None = Depends(require_origin_check),
+    current_admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    try:
+        target, previous_version_id = rollback_prompt_version(
+            db,
+            version_id=version_id,
+            actor_user_id=current_admin.id,
+        )
+        record_audit_event(
+            db,
+            actor_user_id=current_admin.id,
+            action="prompt.rolled_back",
+            entity_type="prompt_version",
+            entity_id=target.id,
+            metadata={
+                "style_key": target.style_key,
+                "version": target.version,
+                "previous_version_id": previous_version_id,
+            },
+        )
+        db.commit()
+    except PromptLifecycleError as err:
+        db.rollback()
+        raise HTTPException(status_code=err.status_code, detail=err.detail) from err
+    except IntegrityError as err:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Concurrent prompt rollback conflict. Please retry.",
+        ) from err
+    db.refresh(target)
+    return _serialize_prompt_version(target)
+
+
+# ---------------------------------------------------------------------------
+# Admin User Management (ISS-07 Phase 1)
+# ---------------------------------------------------------------------------
+
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+class AdminUserListItem(BaseModel):
+    id: str
+    email: str
+    full_name: str
+    role: Literal["admin", "operator"]
+    is_active: bool
+    must_change_password: bool
+    created_at: datetime
+    last_login_at: datetime | None = None
+    active_session_count: int = 0
+
+
+class AdminUserCreateRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=255)
+    full_name: str = Field(min_length=1, max_length=255)
+    role: Literal["admin", "operator"] = "operator"
+    temporary_password: str = Field(min_length=10, max_length=128)
+
+
+class AdminUserUpdateRequest(BaseModel):
+    full_name: str | None = Field(default=None, min_length=1, max_length=255)
+    role: Literal["admin", "operator"] | None = None
+    is_active: bool | None = None
+
+
+class AdminPasswordResetRequest(BaseModel):
+    temporary_password: str = Field(min_length=10, max_length=128)
+
+
+class AdminChangePasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=10, max_length=128)
+
+
+class AdminSessionRevokeResponse(BaseModel):
+    user_id: str
+    revoked_sessions: int
+
+
+def _normalize_admin_email(raw_email: str) -> str:
+    email = raw_email.strip().lower()
+    if not email or len(email) > 255 or not _EMAIL_RE.match(email):
+        raise HTTPException(status_code=422, detail="Invalid email address format.")
+    return email
+
+
+def _acquire_admin_user_lock(db: Session) -> None:
+    bind = db.get_bind()
+    if bind is None:
+        return
+    if bind.dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtext('admin_user_mutation_lock'))"))
+    elif bind.dialect.name == "sqlite" and not db.in_transaction():
+        db.execute(text("BEGIN IMMEDIATE"))
+
+
+def _revoke_user_sessions(
+    db: Session,
+    *,
+    user_id: str,
+    now: datetime,
+    exclude_session_id: str | None = None,
+) -> int:
+    stmt = (
+        update(AdminSession)
+        .where(
+            AdminSession.user_id == user_id,
+            AdminSession.revoked_at.is_(None),
+        )
+        .values(revoked_at=now)
+    )
+    if exclude_session_id is not None:
+        stmt = stmt.where(AdminSession.id != exclude_session_id)
+    result = db.execute(stmt)
+    return int(result.rowcount or 0)
+
+
+def _serialize_admin_user_item(db: Session, user: AdminUser) -> AdminUserListItem:
+    now = datetime.now(timezone.utc)
+    active_sessions = int(
+        db.scalar(
+            select(func.count(AdminSession.id)).where(
+                AdminSession.user_id == user.id,
+                AdminSession.revoked_at.is_(None),
+                AdminSession.expires_at > now,
+            )
+        )
+        or 0
+    )
+    role: Literal["admin", "operator"] = "admin" if user.role == "admin" else "operator"
+    return AdminUserListItem(
+        id=user.id,
+        email=user.email,
+        full_name=user.full_name,
+        role=role,
+        is_active=user.is_active,
+        must_change_password=user.must_change_password,
+        created_at=user.created_at,
+        last_login_at=user.last_login_at,
+        active_session_count=active_sessions,
+    )
+
+
+@router.post("/auth/change-password", response_model=AdminUserResponse)
+def change_own_password(
+    payload: AdminChangePasswordRequest,
+    _: None = Depends(require_origin_check),
+    session_record: AdminSession = Depends(get_current_admin_session),
+    db: Session = Depends(get_db),
+):
+    user = session_record.user
+    if not verify_password(user.password_hash, payload.current_password):
+        raise HTTPException(status_code=401, detail="Current password is incorrect.")
+    if payload.current_password == payload.new_password:
+        raise HTTPException(
+            status_code=422,
+            detail="New password must differ from current password.",
+        )
+
+    now = datetime.now(timezone.utc)
+    user.password_hash = hash_password(payload.new_password)
+    user.must_change_password = False
+    revoked_other = _revoke_user_sessions(
+        db,
+        user_id=user.id,
+        now=now,
+        exclude_session_id=session_record.id,
+    )
+    record_audit_event(
+        db,
+        actor_user_id=user.id,
+        action="auth.password_changed",
+        entity_type="admin_user",
+        entity_id=user.id,
+        metadata={"revoked_other_sessions": revoked_other},
+    )
+    db.commit()
+    db.refresh(user)
+    return _serialize_user(user)
+
+
+@router.get("/users", response_model=list[AdminUserListItem])
+def list_admin_users(
+    _: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    users = list(
+        db.scalars(select(AdminUser).order_by(AdminUser.created_at.asc())).all()
+    )
+    return [_serialize_admin_user_item(db, u) for u in users]
+
+
+@router.post("/users", response_model=AdminUserListItem, status_code=201)
+def create_admin_user(
+    payload: AdminUserCreateRequest,
+    _: None = Depends(require_origin_check),
+    current_admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    email = _normalize_admin_email(payload.email)
+    full_name = payload.full_name.strip()
+    if not full_name:
+        raise HTTPException(status_code=422, detail="Full name must not be empty.")
+
+    existing = db.scalar(select(AdminUser).where(AdminUser.email == email))
+    if existing is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="An account with this email already exists.",
+        )
+
+    now = datetime.now(timezone.utc)
+    user = AdminUser(
+        id=uuid.uuid4().hex,
+        email=email,
+        password_hash=hash_password(payload.temporary_password),
+        full_name=full_name,
+        role=payload.role,
+        is_active=True,
+        must_change_password=True,
+        created_at=now,
+    )
+    db.add(user)
+    record_audit_event(
+        db,
+        actor_user_id=current_admin.id,
+        action="user.created",
+        entity_type="admin_user",
+        entity_id=user.id,
+        metadata={"role": user.role, "must_change_password": True},
+    )
+    try:
+        db.commit()
+    except IntegrityError as err:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="An account with this email already exists.",
+        ) from err
+    db.refresh(user)
+    return _serialize_admin_user_item(db, user)
+
+
+@router.patch("/users/{user_id}", response_model=AdminUserListItem)
+def update_admin_user(
+    user_id: str,
+    payload: AdminUserUpdateRequest,
+    _: None = Depends(require_origin_check),
+    current_admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    _acquire_admin_user_lock(db)
+    target = db.scalar(
+        select(AdminUser).where(AdminUser.id == user_id).with_for_update()
+    )
+    if target is None:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    if target.id == current_admin.id:
+        if payload.is_active is False:
+            raise HTTPException(
+                status_code=409,
+                detail="You cannot deactivate your own account.",
+            )
+        if payload.role is not None and payload.role != "admin":
+            raise HTTPException(
+                status_code=409,
+                detail="You cannot demote your own admin role.",
+            )
+
+    will_lose_active_admin = (
+        target.role == "admin"
+        and target.is_active
+        and (
+            (payload.is_active is False)
+            or (payload.role is not None and payload.role != "admin")
+        )
+    )
+    if will_lose_active_admin:
+        active_admins = list(
+            db.scalars(
+                select(AdminUser)
+                .where(AdminUser.role == "admin", AdminUser.is_active.is_(True))
+                .with_for_update()
+            ).all()
+        )
+        if len(active_admins) <= 1:
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot deactivate or demote the last active admin.",
+            )
+
+    now = datetime.now(timezone.utc)
+    changes: dict[str, Any] = {}
+    revoke_sessions = False
+
+    if payload.full_name is not None:
+        cleaned_name = payload.full_name.strip()
+        if not cleaned_name:
+            raise HTTPException(status_code=422, detail="Full name must not be empty.")
+        if cleaned_name != target.full_name:
+            target.full_name = cleaned_name
+            changes["full_name"] = cleaned_name
+
+    if payload.role is not None and payload.role != target.role:
+        changes["previous_role"] = target.role
+        changes["role"] = payload.role
+        target.role = payload.role
+        revoke_sessions = True
+        record_audit_event(
+            db,
+            actor_user_id=current_admin.id,
+            action="user.role_changed",
+            entity_type="admin_user",
+            entity_id=target.id,
+            metadata={"previous_role": changes["previous_role"], "role": payload.role},
+        )
+
+    if payload.is_active is not None and payload.is_active != target.is_active:
+        target.is_active = payload.is_active
+        changes["is_active"] = payload.is_active
+        if not payload.is_active:
+            revoke_sessions = True
+        record_audit_event(
+            db,
+            actor_user_id=current_admin.id,
+            action="user.deactivated" if not payload.is_active else "user.activated",
+            entity_type="admin_user",
+            entity_id=target.id,
+            metadata={"is_active": payload.is_active},
+        )
+
+    revoked_count = 0
+    if revoke_sessions:
+        revoked_count = _revoke_user_sessions(db, user_id=target.id, now=now)
+
+    if "full_name" in changes:
+        record_audit_event(
+            db,
+            actor_user_id=current_admin.id,
+            action="user.updated",
+            entity_type="admin_user",
+            entity_id=target.id,
+            metadata={"full_name": changes["full_name"], "revoked_sessions": revoked_count},
+        )
+
+    db.commit()
+    db.refresh(target)
+    return _serialize_admin_user_item(db, target)
+
+
+@router.post("/users/{user_id}/reset-password", response_model=AdminUserListItem)
+def reset_admin_user_password(
+    user_id: str,
+    payload: AdminPasswordResetRequest,
+    _: None = Depends(require_origin_check),
+    current_admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    target = db.scalar(
+        select(AdminUser).where(AdminUser.id == user_id).with_for_update()
+    )
+    if target is None:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    now = datetime.now(timezone.utc)
+    target.password_hash = hash_password(payload.temporary_password)
+    target.must_change_password = True
+    revoked_count = _revoke_user_sessions(db, user_id=target.id, now=now)
+
+    record_audit_event(
+        db,
+        actor_user_id=current_admin.id,
+        action="user.password_reset",
+        entity_type="admin_user",
+        entity_id=target.id,
+        metadata={
+            "must_change_password": True,
+            "revoked_sessions": revoked_count,
+        },
+    )
+    db.commit()
+    db.refresh(target)
+    return _serialize_admin_user_item(db, target)
+
+
+@router.post("/users/{user_id}/revoke-sessions", response_model=AdminSessionRevokeResponse)
+def revoke_admin_user_sessions(
+    user_id: str,
+    _: None = Depends(require_origin_check),
+    current_admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    target = db.get(AdminUser, user_id)
+    if target is None:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    now = datetime.now(timezone.utc)
+    revoked_count = _revoke_user_sessions(db, user_id=target.id, now=now)
+    record_audit_event(
+        db,
+        actor_user_id=current_admin.id,
+        action="user.sessions_revoked",
+        entity_type="admin_user",
+        entity_id=target.id,
+        metadata={"revoked_sessions": revoked_count},
+    )
+    db.commit()
+    return AdminSessionRevokeResponse(user_id=target.id, revoked_sessions=revoked_count)

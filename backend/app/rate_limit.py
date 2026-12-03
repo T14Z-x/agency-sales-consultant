@@ -2,13 +2,22 @@
 
 Uses atomic INSERT ... ON CONFLICT DO UPDATE counters so concurrent requests
 cannot bypass limits, and only trusts X-Forwarded-For when the immediate peer
-IP is in settings.trusted_proxy_ips.
+IP matches settings.trusted_proxy_ips (exact IPs or CIDR ranges).
+
+Expected reverse-proxy behaviour:
+  - Each trusted reverse proxy appends the connecting peer's IP to
+    X-Forwarded-For (or overwrites it at the public edge).
+  - get_client_ip() walks X-Forwarded-For right-to-left, skipping hops that
+    belong to TRUSTED_PROXY_IPS, and returns the rightmost untrusted IP.
+  - This prevents clients from spoofing rate-limit keys by prepending fake
+    addresses to X-Forwarded-For.
 """
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
 import hashlib
+import ipaddress
 import math
 import random
 import uuid
@@ -18,27 +27,69 @@ from sqlalchemy import delete, text
 from sqlalchemy.orm import Session
 
 from app.config import settings
+from app.database import isolated_session
 from app.models import RateLimitCounter, RateLimitEvent
 
 
-def _trusted_proxies() -> set[str]:
-    return {
-        ip.strip()
-        for ip in settings.trusted_proxy_ips.split(",")
-        if ip.strip()
-    }
+def _parse_trusted_proxies() -> tuple[
+    set[str],
+    list[ipaddress.IPv4Network | ipaddress.IPv6Network],
+]:
+    exact_entries: set[str] = set()
+    networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+    for raw in settings.trusted_proxy_ips.split(","):
+        entry = raw.strip()
+        if not entry:
+            continue
+        if "/" in entry:
+            try:
+                networks.append(ipaddress.ip_network(entry, strict=False))
+                continue
+            except ValueError:
+                continue
+        try:
+            networks.append(ipaddress.ip_network(f"{ipaddress.ip_address(entry)}", strict=False))
+            continue
+        except ValueError:
+            exact_entries.add(entry)
+    return exact_entries, networks
+
+
+def _is_trusted_proxy(
+    candidate: str,
+    exact_entries: set[str],
+    networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network],
+) -> bool:
+    if candidate in exact_entries:
+        return True
+    if not networks:
+        return False
+    try:
+        addr = ipaddress.ip_address(candidate)
+    except ValueError:
+        return False
+    return any(addr in net for net in networks)
 
 
 def get_client_ip(request: Request) -> str:
-    """Resolve client IP safely without trusting spoofed headers."""
+    """Resolve client IP safely without trusting spoofed forwarded headers."""
     peer_ip = request.client.host if request.client and request.client.host else "unknown"
-    if peer_ip in _trusted_proxies():
-        forwarded_for = request.headers.get("x-forwarded-for", "")
-        if forwarded_for:
-            candidate = forwarded_for.split(",")[0].strip()
-            if candidate:
-                return candidate
-    return peer_ip
+    exact_entries, networks = _parse_trusted_proxies()
+    if not _is_trusted_proxy(peer_ip, exact_entries, networks):
+        return peer_ip
+
+    forwarded_for = request.headers.get("x-forwarded-for", "")
+    if not forwarded_for:
+        return peer_ip
+
+    hops = [part.strip() for part in forwarded_for.split(",") if part.strip()]
+    if not hops:
+        return peer_ip
+
+    for hop in reversed(hops):
+        if not _is_trusted_proxy(hop, exact_entries, networks):
+            return hop
+    return hops[0]
 
 
 def _hash_scope_key(raw: str) -> str:
@@ -84,28 +135,29 @@ def enforce_rate_limit(
         RETURNING hit_count
         """
     )
-    hit_count = db.execute(
-        stmt,
-        {"bucket_key": bucket_key, "window_expires_at": window_expires_at},
-    ).scalar_one()
+    with isolated_session(db) as rl_db:
+        hit_count = rl_db.execute(
+            stmt,
+            {"bucket_key": bucket_key, "window_expires_at": window_expires_at},
+        ).scalar_one()
 
-    if int(hit_count) > limit:
-        db.add(
-            RateLimitEvent(
-                id=uuid.uuid4().hex,
-                endpoint=endpoint,
-                scope_type=scope_type,
-                created_at=datetime.now(timezone.utc),
+        if int(hit_count) > limit:
+            rl_db.add(
+                RateLimitEvent(
+                    id=uuid.uuid4().hex,
+                    endpoint=endpoint,
+                    scope_type=scope_type,
+                    created_at=datetime.now(timezone.utc),
+                )
             )
-        )
-        db.commit()
-        raise HTTPException(
-            status_code=429,
-            detail=f"Too many requests. Please try again in {retry_after} seconds.",
-            headers={"Retry-After": str(retry_after)},
-        )
+            rl_db.commit()
+            raise HTTPException(
+                status_code=429,
+                detail=f"Too many requests. Please try again in {retry_after} seconds.",
+                headers={"Retry-After": str(retry_after)},
+            )
 
-    if random.random() < 0.05:
-        cleanup_expired_rate_limit_counters(db)
+        if random.random() < 0.05:
+            cleanup_expired_rate_limit_counters(rl_db)
 
-    db.commit()
+        rl_db.commit()

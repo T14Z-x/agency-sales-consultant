@@ -202,3 +202,127 @@ def test_admin_delete_conversation_removes_files_and_writes_audit_log(
     actions = [item["action"] for item in audit.json()["items"]]
     assert "conversation.delete" in actions
     assert "auth.login" in actions
+
+
+def test_admin_attachment_rejects_unauthenticated_request(admin_env):
+    client, _ = admin_env
+
+    conv_id = client.post(
+        "/api/conversations",
+        json={"title": "Unauth attachment check", "preferred_language": "en"},
+    ).json()["id"]
+    att_id = client.post(
+        f"/api/conversations/{conv_id}/attachments",
+        files={"file": ("sample.png", VALID_PNG_BYTES, "image/png")},
+    ).json()["id"]
+
+    res = client.get(f"/api/admin/conversations/{conv_id}/attachments/{att_id}")
+    assert res.status_code == 401
+
+
+def test_admin_attachment_accessible_to_operator_and_admin_with_security_headers(
+    admin_env,
+):
+    client, _ = admin_env
+
+    conv_id = client.post(
+        "/api/conversations",
+        json={"title": "Attachment access check", "preferred_language": "en"},
+    ).json()["id"]
+    att_id = client.post(
+        f"/api/conversations/{conv_id}/attachments",
+        files={"file": ("design.png", VALID_PNG_BYTES, "image/png")},
+    ).json()["id"]
+
+    for email, password in (
+        ("sales@agency.local", "SuperSecureSales123!"),
+        ("admin@agency.local", "SuperSecureAdmin123!"),
+    ):
+        assert _login(client, email, password).status_code == 200
+        res = client.get(f"/api/admin/conversations/{conv_id}/attachments/{att_id}")
+        assert res.status_code == 200
+        assert res.content == VALID_PNG_BYTES
+        assert res.headers["content-type"] == "image/png"
+        assert res.headers["x-content-type-options"] == "nosniff"
+        assert res.headers["content-disposition"] == "inline"
+        assert res.headers["cache-control"] == "private, no-store"
+        assert client.post("/api/admin/auth/logout").status_code == 200
+
+
+def test_admin_attachment_returns_404_for_mismatched_conversation(admin_env):
+    client, _ = admin_env
+
+    conv_1 = client.post(
+        "/api/conversations",
+        json={"title": "Conversation 1", "preferred_language": "en"},
+    ).json()["id"]
+    conv_2 = client.post(
+        "/api/conversations",
+        json={"title": "Conversation 2", "preferred_language": "en"},
+    ).json()["id"]
+    att_id = client.post(
+        f"/api/conversations/{conv_1}/attachments",
+        files={"file": ("private.png", VALID_PNG_BYTES, "image/png")},
+    ).json()["id"]
+
+    for email, password in (
+        ("sales@agency.local", "SuperSecureSales123!"),
+        ("admin@agency.local", "SuperSecureAdmin123!"),
+    ):
+        assert _login(client, email, password).status_code == 200
+        res = client.get(f"/api/admin/conversations/{conv_2}/attachments/{att_id}")
+        assert res.status_code == 404
+        assert client.post("/api/admin/auth/logout").status_code == 200
+
+
+def test_admin_endpoints_return_503_without_leaking_details_on_db_outage(admin_env):
+    from sqlalchemy.exc import OperationalError
+
+    class BrokenSession:
+        def execute(self, *args, **kwargs):
+            raise OperationalError(
+                "SELECT * FROM admin_users",
+                {},
+                Exception("postgresql://app:secret_pw@db:5432/ai_sales down"),
+            )
+
+        def scalar(self, *args, **kwargs):
+            raise OperationalError(
+                "SELECT * FROM admin_users",
+                {},
+                Exception("postgresql://app:secret_pw@db:5432/ai_sales down"),
+            )
+
+        def get(self, *args, **kwargs):
+            raise OperationalError(
+                "SELECT * FROM admin_users",
+                {},
+                Exception("postgresql://app:secret_pw@db:5432/ai_sales down"),
+            )
+
+        def close(self):
+            return None
+
+    def broken_get_db():
+        yield BrokenSession()
+
+    previous_override = app.dependency_overrides.get(get_db)
+    app.dependency_overrides[get_db] = broken_get_db
+    try:
+        with TestClient(app, raise_server_exceptions=False) as outage_client:
+            for path in ("/api/admin/auth/me", "/api/admin/overview"):
+                res = outage_client.get(
+                    path,
+                    cookies={"admin_session": "fake-session-token"},
+                )
+                assert res.status_code == 503
+                assert res.json() == {
+                    "detail": "Service temporarily unavailable. Please try again shortly."
+                }
+                assert "secret_pw" not in res.text
+                assert "admin_users" not in res.text
+    finally:
+        if previous_override is not None:
+            app.dependency_overrides[get_db] = previous_override
+        else:
+            app.dependency_overrides.pop(get_db, None)

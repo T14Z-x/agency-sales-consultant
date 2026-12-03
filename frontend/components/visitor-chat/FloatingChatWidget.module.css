@@ -1,0 +1,852 @@
+/* Design #2 — Conversational Bubble Floating Chat Widget
+ * Scoped exclusively to FloatingChatWidget; preserves full-page chat & Admin themes. */
+
+.root {
+  --w-surface: #ffffff;
+  --w-canvas: #f8fbff;
+  --w-bubble: #f1f5f9;
+  --w-card: #f0f7ff;
+  --w-card-hover: #e5f1ff;
+  --w-card-border: #dbeafe;
+  --w-ink: #0f172a;
+  --w-muted: #475569;
+  --w-faint: #64748b;
+  --w-line: #e2e8f0;
+  --w-line-strong: #cbd5e1;
+  --w-blue: #2563eb;
+  --w-blue-hover: #1d4ed8;
+  --w-blue-soft: rgba(37, 99, 235, 0.1);
+  --w-blue-border: rgba(37, 99, 235, 0.28);
+  --w-online: #22c55e;
+  --w-shadow:
+    0 20px 44px rgba(15, 23, 42, 0.14),
+    0 4px 12px rgba(37, 99, 235, 0.08);
+  --w-shadow-sm:
+    0 8px 20px rgba(15, 23, 42, 0.12),
+    0 2px 6px rgba(37, 99, 235, 0.1);
+
+  /* Scoped overrides for shared child components (MessageList, HandoffCard, ChatComposer) */
+  --bg: var(--w-canvas);
+  --surface: var(--w-surface);
+  --surface-2: var(--w-bubble);
+  --ink: var(--w-ink);
+  --muted: var(--w-muted);
+  --faint: var(--w-faint);
+  --line: var(--w-line);
+  --line-strong: var(--w-line-strong);
+  --accent: var(--w-blue);
+  --accent-hover: var(--w-blue-hover);
+  --accent-gradient: var(--w-blue);
+  --accent-soft: var(--w-blue-soft);
+  --brand-primary: var(--w-blue);
+  --brand-hover: var(--w-blue-hover);
+  --brand-soft: var(--w-blue-soft);
+  --brand-border: var(--w-blue-border);
+  --brand-text: var(--w-blue);
+  --focus-ring: var(--w-blue);
+  --focus-ring-soft: rgba(37, 99, 235, 0.18);
+  --on-accent: #ffffff;
+  --on-brand: #ffffff;
+  --accent-text: var(--w-blue);
+  --hover: rgba(15, 23, 42, 0.05);
+  --chip-bg: var(--w-card);
+  --danger: var(--status-danger, #b91c1c);
+  --danger-soft: var(--status-danger-soft, #fef2f2);
+
+  font-family: var(--font-sans, "Inter", "Noto Sans Bengali", system-ui, sans-serif);
+  color: var(--w-ink);
+}
+
+:global([data-theme='dark']) .root {
+  --w-surface: #131a26;
+  --w-canvas: #0f1520;
+  --w-bubble: #1c2536;
+  --w-card: #182334;
+  --w-card-hover: #1f2e45;
+  --w-card-border: rgba(96, 165, 250, 0.24);
+  --w-ink: #f1f5f9;
+  --w-muted: #94a3b8;
+  --w-faint: #64748b;
+  --w-line: rgba(148, 163, 184, 0.16);
+  --w-line-strong: rgba(148, 163, 184, 0.28);
+  --w-blue: #3b82f6;
+  --w-blue-hover: #2563eb;
+  --w-blue-soft: rgba(59, 130, 246, 0.16);
+  --w-blue-border: rgba(96, 165, 250, 0.36);
+  --hover: rgba(241, 245, 249, 0.06);
+}
+
+/* Floating Launcher Cluster ---------------------------------------------- */
+
+.launcherWrap {
+  position: fixed;
+  right: max(20px, env(safe-area-inset-right));
+  bottom: max(20px, env(safe-area-inset-bottom));
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.inviteBubble {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 10px 15px;
+  border: 1px solid var(--w-card-border);
+  border-radius: 16px;
+  background: var(--w-surface);
+  color: var(--w-ink);
+  box-shadow: var(--w-shadow-sm);
+  font-size: 0.88rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  cursor: pointer;
+  animation: widgetFadeSlide 220ms var(--ease-standard, cubic-bezier(0.2, 0, 0, 1)) both;
+  transition:
+    transform var(--duration-fast, 140ms) ease,
+    border-color var(--duration-fast, 140ms) ease;
+}
+
+.inviteBubble::after {
+  content: '';
+  position: absolute;
+  right: -6px;
+  top: 50%;
+  width: 11px;
+  height: 11px;
+  transform: translateY(-50%) rotate(45deg);
+  background: var(--w-surface);
+  border-top: 1px solid var(--w-card-border);
+  border-right: 1px solid var(--w-card-border);
+}
+
+.inviteBubble:hover {
+  transform: translateY(-1px);
+  border-color: var(--w-blue-border);
+}
+
+.inviteBubble:focus-visible {
+  outline: 2px solid var(--w-blue);
+  outline-offset: 2px;
+}
+
+.inviteBubbleIcon {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 9999px;
+  background: var(--w-blue-soft);
+  color: var(--w-blue);
+}
+
+.launcher {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  padding: 0;
+  border: 3px solid #ffffff;
+  border-radius: 9999px;
+  background: linear-gradient(145deg, #dbeafe, #bfdbfe);
+  color: var(--w-blue);
+  box-shadow: var(--w-shadow-sm);
+  cursor: pointer;
+  transition:
+    transform var(--duration-fast, 140ms) ease,
+    box-shadow var(--duration-fast, 140ms) ease,
+    background-color var(--duration-fast, 140ms) ease;
+}
+
+.launcher:hover {
+  transform: translateY(-2px) scale(1.03);
+  box-shadow: var(--w-shadow);
+}
+
+.launcher:focus-visible {
+  outline: 2px solid var(--w-blue);
+  outline-offset: 3px;
+}
+
+.launcherOpen {
+  width: 54px;
+  height: 54px;
+  border-color: rgba(255, 255, 255, 0.22);
+  background: var(--w-blue);
+  color: #ffffff;
+}
+
+.launcherAvatar {
+  display: block;
+  border-radius: 9999px;
+}
+
+.launcherOnlineDot {
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  width: 15px;
+  height: 15px;
+  border: 2.5px solid #ffffff;
+  border-radius: 9999px;
+  background: var(--w-online);
+}
+
+/* Expanded Chat Panel ---------------------------------------------------- */
+
+.panel {
+  position: fixed;
+  right: max(20px, env(safe-area-inset-right));
+  bottom: calc(max(20px, env(safe-area-inset-bottom)) + 74px);
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  width: min(404px, calc(100vw - 32px));
+  height: min(636px, calc(100dvh - 110px));
+  max-height: calc(100dvh - 110px);
+  overflow: hidden;
+  border: 1px solid var(--w-card-border);
+  border-radius: 22px;
+  background: var(--w-surface);
+  color: var(--w-ink);
+  box-shadow: var(--w-shadow);
+  animation: widgetPanelEnter 200ms var(--ease-standard, cubic-bezier(0.2, 0, 0, 1)) both;
+}
+
+@keyframes widgetPanelEnter {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes widgetFadeSlide {
+  from {
+    opacity: 0;
+    transform: translateX(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Soft Blue Wave Header -------------------------------------------------- */
+
+.header {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 16px 12px;
+  background: linear-gradient(135deg, #e8f3ff 0%, #c8e3ff 52%, #a5d0ff 100%);
+  border-bottom: 1px solid var(--w-card-border);
+  overflow: hidden;
+}
+
+:global([data-theme='dark']) .header {
+  background: linear-gradient(135deg, #16243b 0%, #1b3154 55%, #1e3a66 100%);
+}
+
+.headerWaves {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.headerTop {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.headerAvatarWrap {
+  flex: none;
+  width: 54px;
+  height: 54px;
+  padding: 2px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.85);
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.1);
+}
+
+.headerAvatar {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 9999px;
+}
+
+.brandText {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.brandText strong {
+  font-family: var(--font-display, system-ui, sans-serif);
+  font-size: 1.05rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--w-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.onlineStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.82rem;
+  font-weight: 500;
+  color: var(--w-muted);
+}
+
+.onlineDot {
+  width: 9px;
+  height: 9px;
+  border-radius: 9999px;
+  background: var(--w-online);
+  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.22);
+}
+
+.windowControls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  align-self: flex-start;
+  flex: none;
+}
+
+.windowBtn {
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.45);
+  color: var(--w-ink);
+  cursor: pointer;
+  transition: background-color var(--duration-fast, 140ms) ease;
+}
+
+:global([data-theme='dark']) .windowBtn {
+  background: rgba(15, 23, 42, 0.35);
+}
+
+.windowBtn:hover {
+  background: rgba(255, 255, 255, 0.8);
+}
+
+:global([data-theme='dark']) .windowBtn:hover {
+  background: rgba(15, 23, 42, 0.65);
+}
+
+.windowBtn:focus-visible {
+  outline: 2px solid var(--w-blue);
+  outline-offset: 2px;
+}
+
+/* Header Utility Strip (Language, New Chat, Talk to Team) ---------------- */
+
+.toolbar {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.toolbarRight {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.langSelectWrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+
+.langSelect {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  margin: 0;
+  padding: 0 26px 0 11px;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.78);
+  color: var(--w-ink);
+  font-family: inherit;
+  font-size: 0.76rem;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast, 140ms) ease,
+    border-color var(--duration-fast, 140ms) ease;
+}
+
+.langSelectChevron {
+  position: absolute;
+  right: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+  color: var(--w-muted);
+}
+
+:global([data-theme='dark']) .langSelect {
+  background: rgba(15, 23, 42, 0.55);
+  border-color: var(--w-line-strong);
+}
+
+.langSelect:hover {
+  background: var(--w-surface);
+  border-color: var(--w-blue-border);
+}
+
+.langSelect:focus-visible {
+  outline: 2px solid var(--w-blue);
+  outline-offset: 2px;
+}
+
+.langSelect option {
+  background: var(--w-surface);
+  color: var(--w-ink);
+}
+
+.toolbarBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 11px;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.78);
+  color: var(--w-ink);
+  font-family: inherit;
+  font-size: 0.76rem;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast, 140ms) ease,
+    border-color var(--duration-fast, 140ms) ease;
+}
+
+:global([data-theme='dark']) .toolbarBtn {
+  background: rgba(15, 23, 42, 0.55);
+  border-color: var(--w-line-strong);
+}
+
+.toolbarBtn:hover:not(:disabled) {
+  background: var(--w-surface);
+  border-color: var(--w-blue-border);
+}
+
+.toolbarBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.handoffBtn {
+  border-color: var(--w-blue-border);
+  color: var(--w-blue);
+}
+
+/* Body & Welcome Experience ---------------------------------------------- */
+
+.body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 18px 16px 14px;
+  background: var(--w-surface);
+}
+
+.welcome {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.greetingRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.greetingBadge {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--w-card-border);
+  border-radius: 9999px;
+  background: var(--w-card);
+  color: var(--w-blue);
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.1);
+}
+
+.greetingBubble {
+  flex: 1;
+  min-width: 0;
+  padding: 13px 15px;
+  border: 1px solid var(--w-line);
+  border-radius: 4px 16px 16px 16px;
+  background: var(--w-bubble);
+  color: var(--w-ink);
+}
+
+.greetingBubble p {
+  margin: 0;
+  font-size: 0.92rem;
+  line-height: 1.5;
+}
+
+/* Three Prominent Quick-Action Cards ------------------------------------- */
+
+.quickActions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.quickActionCard {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 92px;
+  padding: 14px 8px;
+  border: 1px solid var(--w-card-border);
+  border-radius: 16px;
+  background: linear-gradient(180deg, var(--w-canvas) 0%, var(--w-card) 100%);
+  color: var(--w-ink);
+  text-align: center;
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.06);
+  cursor: pointer;
+  transition:
+    transform var(--duration-fast, 140ms) ease,
+    border-color var(--duration-fast, 140ms) ease,
+    background var(--duration-fast, 140ms) ease,
+    box-shadow var(--duration-fast, 140ms) ease;
+}
+
+.quickActionCard:hover:not(:disabled) {
+  transform: translateY(-2px);
+  border-color: var(--w-blue-border);
+  background: var(--w-card-hover);
+  box-shadow: 0 6px 16px rgba(37, 99, 235, 0.12);
+}
+
+.quickActionCard:focus-visible {
+  outline: 2px solid var(--w-blue);
+  outline-offset: 2px;
+}
+
+.quickActionCard:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.quickActionIcon {
+  display: inline-grid;
+  place-items: center;
+  color: var(--w-blue);
+}
+
+.quickActionLabel {
+  font-size: 0.82rem;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--w-ink);
+}
+
+/* Shared Child Components Harmonized to Design #2 Inside Widget ---------- */
+
+.panel :global(.thread) {
+  gap: 16px;
+  padding: 2px 0 10px;
+}
+
+.panel :global(.avatar) {
+  overflow: hidden;
+  padding: 0;
+  background: transparent;
+  color: #ffffff;
+  border-radius: 9999px;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.14);
+}
+
+.panel :global(.message.user .message-text) {
+  background: var(--w-blue);
+  border-color: var(--w-blue);
+  color: #ffffff;
+  border-radius: 16px 16px 4px 16px;
+}
+
+.panel :global(.message-surface) {
+  background: var(--w-bubble);
+  border-color: var(--w-line);
+}
+
+.panel :global(.handoff-fields) {
+  grid-template-columns: 1fr;
+}
+
+.panel :global(.composer-wrap) {
+  padding: 10px 14px max(12px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--w-line);
+  background: var(--w-canvas);
+}
+
+.panel :global(.composer) {
+  border-radius: 26px;
+  border: 1px solid var(--w-line-strong);
+  background: var(--w-surface);
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
+}
+
+.panel :global(.composer-row) {
+  padding: 6px 6px 6px 12px;
+  gap: 6px;
+}
+
+.panel :global(.composer-attach) {
+  order: 2;
+  color: var(--w-muted);
+  border-radius: 9999px;
+}
+
+.panel :global(.composer textarea) {
+  order: 1;
+  font-size: 0.9rem;
+}
+
+.panel :global(.send) {
+  order: 3;
+  border-radius: 9999px;
+  background: var(--w-blue);
+  color: #ffffff;
+}
+
+.panel :global(.send:hover:not(:disabled)) {
+  background: var(--w-blue-hover);
+}
+
+.panel :global(.hint) {
+  margin-top: 7px;
+  font-size: 0.72rem;
+}
+
+/* Privacy Panel & Attachment Preview ------------------------------------- */
+
+.iconCloseBtn {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--w-muted);
+  cursor: pointer;
+}
+
+.iconCloseBtn:hover {
+  background: var(--hover);
+  color: var(--w-ink);
+}
+
+.privacyCard {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--w-card-border);
+  border-radius: 14px;
+  background: var(--w-card);
+  font-size: 0.84rem;
+}
+
+.privacyCardHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.privacyCardHeader h3 {
+  margin: 0;
+  font-family: var(--font-display, system-ui, sans-serif);
+  font-size: 0.92rem;
+}
+
+.privacyList {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--w-muted);
+  font-size: 0.8rem;
+  line-height: 1.5;
+}
+
+.privacyActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.privacyActionBtn {
+  min-height: 36px;
+  padding: 6px 11px;
+  border: 1px solid var(--w-line-strong);
+  border-radius: 10px;
+  background: var(--w-surface);
+  color: var(--w-ink);
+  font-size: 0.78rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.privacyActionBtn.danger {
+  color: var(--danger);
+  border-color: var(--status-danger-border, rgba(185, 28, 28, 0.28));
+}
+
+.privacyActionBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.notice {
+  margin: 10px 0 0;
+  padding: 9px 12px;
+  border: 1px solid var(--w-blue-border);
+  border-left: 3px solid var(--w-blue);
+  border-radius: 10px;
+  background: var(--w-blue-soft);
+  color: var(--w-blue);
+  font-size: 0.8rem;
+}
+
+.attachmentPreview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 10px;
+  border: 1px solid var(--w-card-border);
+  border-radius: 14px;
+  background: var(--w-card);
+}
+
+.attachmentPreview img {
+  max-width: 100%;
+  max-height: 240px;
+  object-fit: contain;
+  border-radius: 8px;
+}
+
+/* Mobile Responsive (<= 640px) ------------------------------------------- */
+
+@media (max-width: 640px) {
+  .launcherWrap {
+    right: max(14px, env(safe-area-inset-right));
+    bottom: max(14px, env(safe-area-inset-bottom));
+    gap: 8px;
+  }
+
+  .launcherWrapOpen {
+    display: none;
+  }
+
+  .inviteBubble {
+    max-width: calc(100vw - 104px);
+    font-size: 0.82rem;
+    padding: 8px 12px;
+  }
+
+  .panel {
+    inset: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 62;
+    width: 100vw;
+    height: 100dvh;
+    max-height: 100dvh;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .header {
+    padding: max(12px, env(safe-area-inset-top)) 14px 12px;
+  }
+
+  .windowBtn,
+  .iconCloseBtn {
+    width: 44px;
+    height: 44px;
+  }
+
+  .toolbarBtn,
+  .langSelect {
+    height: 36px;
+    min-height: 36px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .panel,
+  .inviteBubble {
+    animation: none;
+  }
+
+  .launcher,
+  .inviteBubble,
+  .windowBtn,
+  .toolbarBtn,
+  .quickActionCard {
+    transition: none;
+  }
+}

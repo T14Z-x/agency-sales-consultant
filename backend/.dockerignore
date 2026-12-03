@@ -1,0 +1,47 @@
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*$py.class
+.mypy_cache/
+.ruff_cache/
+
+# Test suites, caches, and development tooling
+tests/
+pytest.ini
+requirements-dev.txt
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+
+# Explicitly exclude Phase 2C-2 live Gemini test files
+tests/live_gemini_app.py
+tests/run_phase2c2_live_gemini.py
+tests/test_live_gemini_guard.py
+
+# Environment and secret files
+.env
+.env.*
+
+# Uploads and local database artifacts
+uploads/
+*.db
+*.sqlite
+*.sqlite3
+
+# Logs, temporary files, and OS/editor metadata
+*.log
+*.tmp
+*.bak
+.DS_Store
+.vscode/
+.idea/
+
+# Git metadata
+.git/
+.gitignore

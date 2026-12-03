@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { FormEvent, ReactNode, useEffect, useState } from 'react';
 
+import { AlertBanner, Badge, Button } from '@/components/ui';
 import { AdminApiError, AdminUser, adminFetch } from './lib';
 
 function NavIcon({ name }: { name: string }) {
@@ -20,8 +21,21 @@ function NavIcon({ name }: { name: string }) {
     chat: (
       <path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H6l-3 2v-6.5A7.5 7.5 0 1 1 20 11.5Z" />
     ),
+    leads: (
+      <>
+        <rect x="3.5" y="7" width="17" height="12.5" rx="2" />
+        <path d="M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7" />
+        <path d="M3.5 12h17" />
+      </>
+    ),
     shield: (
       <path d="M12 3 5 6v6c0 4.5 3 7.8 7 9 4-1.2 7-4.5 7-9V6l-7-3Z" />
+    ),
+    audit: (
+      <>
+        <path d="M14 3.5H7a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8.5L14 3.5Z" />
+        <path d="M14 3.5v5h5M9 13h6M9 16.5h4" />
+      </>
     ),
     users: (
       <>
@@ -33,6 +47,20 @@ function NavIcon({ name }: { name: string }) {
       <>
         <path d="m12 3 9 5-9 5-9-5 9-5Z" />
         <path d="m3 12 9 5 9-5M3 16l9 5 9-5" />
+      </>
+    ),
+    usage: (
+      <>
+        <path d="M4.5 19.5h15" />
+        <path d="M7.5 16v-4.5M12 16V7.5M16.5 16v-7" />
+      </>
+    ),
+    prompts: (
+      <>
+        <path d="M4 7h10M18 7h2M4 12h4M12 12h8M4 17h12M20 17h0" />
+        <circle cx="16" cy="7" r="2" />
+        <circle cx="10" cy="12" r="2" />
+        <circle cx="18" cy="17" r="2" />
       </>
     ),
     spark: (
@@ -55,6 +83,12 @@ function NavIcon({ name }: { name: string }) {
         <circle cx="11" cy="11" r="7" />
         <path d="m20 20-3.5-3.5" />
       </>
+    ),
+    menu: (
+      <path d="M4 7h16M4 12h16M4 17h16" />
+    ),
+    close: (
+      <path d="M6 6l12 12M18 6L6 18" />
     ),
     sun: (
       <>
@@ -79,7 +113,7 @@ function NavIcon({ name }: { name: string }) {
       stroke="currentColor"
       strokeLinecap="round"
       strokeLinejoin="round"
-      strokeWidth={1.8}
+      strokeWidth={1.75}
       viewBox="0 0 24 24"
       width={17}
     >
@@ -95,13 +129,36 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
 
   const [user, setUser] = useState<AdminUser | null>(null);
   const [checking, setChecking] = useState(!isLoginPage);
-  const [theme, setTheme] = useState<'light' | 'dark'>('dark');
+  const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [quickSearch, setQuickSearch] = useState('');
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  // Mandatory temporary password change state
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [changingPassword, setChangingPassword] = useState(false);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
 
   useEffect(() => {
     const applied = document.documentElement.getAttribute('data-theme');
-    setTheme(applied === 'light' ? 'light' : 'dark');
+    setTheme(applied === 'dark' ? 'dark' : 'light');
   }, []);
+
+  useEffect(() => {
+    setSidebarOpen(false);
+  }, [pathname]);
+
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        setSidebarOpen(false);
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [sidebarOpen]);
 
   useEffect(() => {
     if (isLoginPage) {
@@ -162,6 +219,42 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
     );
   }
 
+  async function handleMandatoryPasswordChange(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (changingPassword) return;
+    setPasswordError(null);
+    if (newPassword.length < 10) {
+      setPasswordError('New password must be at least 10 characters.');
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setPasswordError('New password and confirmation do not match.');
+      return;
+    }
+    setChangingPassword(true);
+    try {
+      const updated = await adminFetch<AdminUser>('/api/admin/auth/change-password', {
+        method: 'POST',
+        body: JSON.stringify({
+          current_password: currentPassword,
+          new_password: newPassword,
+        }),
+      });
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      setUser(updated);
+    } catch (err) {
+      setPasswordError(
+        err instanceof AdminApiError
+          ? err.message
+          : 'Could not update password. Please try again.',
+      );
+    } finally {
+      setChangingPassword(false);
+    }
+  }
+
   if (isLoginPage) {
     return <div className="admin-theme">{children}</div>;
   }
@@ -170,6 +263,101 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
     return (
       <div className="admin-theme admin-login-page">
         <p className="admin-empty">Checking admin session…</p>
+      </div>
+    );
+  }
+
+  if (user.must_change_password) {
+    return (
+      <div className="admin-theme admin-login-page">
+        <form
+          className="admin-login-card"
+          onSubmit={(e) => void handleMandatoryPasswordChange(e)}
+        >
+          <div className="admin-brand admin-brand-compact">
+            <span aria-hidden="true" className="admin-brand-mark">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                alt=""
+                className="admin-avatar-img"
+                src="/images/admin-avatar.jpg"
+              />
+            </span>
+            <span className="admin-brand-text">
+              <strong>Password Change Required</strong>
+              <small>{user.email}</small>
+            </span>
+          </div>
+
+          <p className="admin-muted">
+            Your account is using a temporary password. Choose a permanent password (minimum 10 characters) before accessing the Sales Console.
+          </p>
+
+          {passwordError && (
+            <AlertBanner tone="error">{passwordError}</AlertBanner>
+          )}
+
+          <div className="admin-field">
+            <label htmlFor="mandatory-current-pw">Current Temporary Password</label>
+            <input
+              autoComplete="current-password"
+              className="admin-input"
+              disabled={changingPassword}
+              id="mandatory-current-pw"
+              onChange={(e) => setCurrentPassword(e.target.value)}
+              required
+              type="password"
+              value={currentPassword}
+            />
+          </div>
+
+          <div className="admin-field">
+            <label htmlFor="mandatory-new-pw">New Password</label>
+            <input
+              autoComplete="new-password"
+              className="admin-input"
+              disabled={changingPassword}
+              id="mandatory-new-pw"
+              minLength={10}
+              onChange={(e) => setNewPassword(e.target.value)}
+              required
+              type="password"
+              value={newPassword}
+            />
+          </div>
+
+          <div className="admin-field">
+            <label htmlFor="mandatory-confirm-pw">Confirm New Password</label>
+            <input
+              autoComplete="new-password"
+              className="admin-input"
+              disabled={changingPassword}
+              id="mandatory-confirm-pw"
+              minLength={10}
+              onChange={(e) => setConfirmNewPassword(e.target.value)}
+              required
+              type="password"
+              value={confirmNewPassword}
+            />
+          </div>
+
+          <div className="admin-login-actions">
+            <Button
+              disabled={changingPassword}
+              onClick={() => void handleLogout()}
+              variant="secondary"
+            >
+              Sign out
+            </Button>
+            <Button
+              loading={changingPassword}
+              type="submit"
+              variant="primary"
+            >
+              {changingPassword ? 'Updating…' : 'Update Password'}
+            </Button>
+          </div>
+        </form>
       </div>
     );
   }
@@ -183,20 +371,48 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
 
   return (
     <div className="admin-theme admin-shell">
-      <aside className="admin-sidebar">
-        <Link className="admin-brand" href="/admin">
-          <span aria-hidden="true" className="admin-brand-mark">
-            S
-          </span>
-          <span className="admin-brand-text">
-            <strong>Sales Console</strong>
-            <small>Agency Admin</small>
-          </span>
-        </Link>
+      {sidebarOpen && (
+        <button
+          aria-label="Close navigation"
+          className="admin-scrim"
+          onClick={() => setSidebarOpen(false)}
+          type="button"
+        />
+      )}
+
+      <aside
+        className={`admin-sidebar${sidebarOpen ? ' is-open' : ''}`}
+        id="admin-sidebar"
+      >
+        <div className="admin-sidebar-head">
+          <Link className="admin-brand" href="/admin">
+            <span aria-hidden="true" className="admin-brand-mark">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                alt=""
+                className="admin-avatar-img"
+                src="/images/admin-avatar.jpg"
+              />
+            </span>
+            <span className="admin-brand-text">
+              <strong>Sales Console</strong>
+              <small>Agency Admin</small>
+            </span>
+          </Link>
+          <button
+            aria-label="Close navigation"
+            className="admin-drawer-close"
+            onClick={() => setSidebarOpen(false)}
+            type="button"
+          >
+            <NavIcon name="close" />
+          </button>
+        </div>
 
         <nav aria-label="Admin navigation" className="admin-nav">
-          <div className="admin-nav-section">Main Menu</div>
+          <div className="admin-nav-section">Sales Operations</div>
           <Link
+            aria-current={pathname === '/admin' ? 'page' : undefined}
             className={`admin-nav-link${pathname === '/admin' ? ' active' : ''}`}
             href="/admin"
           >
@@ -204,6 +420,9 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
             <span>Dashboard</span>
           </Link>
           <Link
+            aria-current={
+              pathname.startsWith('/admin/conversations') ? 'page' : undefined
+            }
             className={`admin-nav-link${
               pathname.startsWith('/admin/conversations') ? ' active' : ''
             }`}
@@ -213,15 +432,35 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
             <span>Conversations</span>
           </Link>
           <Link
+            aria-current={
+              pathname.startsWith('/admin/leads') ? 'page' : undefined
+            }
             className={`admin-nav-link${
               pathname.startsWith('/admin/leads') ? ' active' : ''
             }`}
             href="/admin/leads"
           >
-            <NavIcon name="users" />
+            <NavIcon name="leads" />
             <span>Leads &amp; Profiles</span>
           </Link>
           <Link
+            aria-current={
+              pathname.startsWith('/admin/handoffs') ? 'page' : undefined
+            }
+            className={`admin-nav-link${
+              pathname.startsWith('/admin/handoffs') ? ' active' : ''
+            }`}
+            href="/admin/handoffs"
+          >
+            <NavIcon name="inbox" />
+            <span>Handoffs</span>
+          </Link>
+
+          <div className="admin-nav-section">Catalog &amp; AI</div>
+          <Link
+            aria-current={
+              pathname.startsWith('/admin/services') ? 'page' : undefined
+            }
             className={`admin-nav-link${
               pathname.startsWith('/admin/services') ? ' active' : ''
             }`}
@@ -231,6 +470,9 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
             <span>Services</span>
           </Link>
           <Link
+            aria-current={
+              pathname.startsWith('/admin/knowledge') ? 'page' : undefined
+            }
             className={`admin-nav-link${
               pathname.startsWith('/admin/knowledge') ? ' active' : ''
             }`}
@@ -240,24 +482,35 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
             <span>Knowledge Base</span>
           </Link>
           <Link
+            aria-current={
+              pathname.startsWith('/admin/prompts') ? 'page' : undefined
+            }
             className={`admin-nav-link${
-              pathname.startsWith('/admin/handoffs') ? ' active' : ''
+              pathname.startsWith('/admin/prompts') ? ' active' : ''
             }`}
-            href="/admin/handoffs"
+            href="/admin/prompts"
           >
-            <NavIcon name="inbox" />
-            <span>Handoffs</span>
+            <NavIcon name="prompts" />
+            <span>Prompts &amp; Tone</span>
           </Link>
           <Link
+            aria-current={
+              pathname.startsWith('/admin/usage') ? 'page' : undefined
+            }
             className={`admin-nav-link${
               pathname.startsWith('/admin/usage') ? ' active' : ''
             }`}
             href="/admin/usage"
           >
-            <NavIcon name="spark" />
+            <NavIcon name="usage" />
             <span>AI Usage</span>
           </Link>
+
+          <div className="admin-nav-section">Governance</div>
           <Link
+            aria-current={
+              pathname.startsWith('/admin/privacy') ? 'page' : undefined
+            }
             className={`admin-nav-link${
               pathname.startsWith('/admin/privacy') ? ' active' : ''
             }`}
@@ -268,36 +521,58 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
           </Link>
           {user.role === 'admin' && (
             <Link
+              aria-current={
+                pathname.startsWith('/admin/audit') ? 'page' : undefined
+              }
               className={`admin-nav-link${
                 pathname.startsWith('/admin/audit') ? ' active' : ''
               }`}
               href="/admin/audit"
             >
-              <NavIcon name="shield" />
+              <NavIcon name="audit" />
               <span>Audit Log</span>
             </Link>
           )}
-
-          <div className="admin-nav-section">Upcoming</div>
-          <button className="admin-nav-link" disabled type="button">
-            <NavIcon name="spark" />
-            <span>Prompts &amp; Tone</span>
-            <span className="admin-soon-pill">Soon</span>
-          </button>
+          {user.role === 'admin' && (
+            <Link
+              aria-current={
+                pathname.startsWith('/admin/users') ? 'page' : undefined
+              }
+              className={`admin-nav-link${
+                pathname.startsWith('/admin/users') ? ' active' : ''
+              }`}
+              href="/admin/users"
+            >
+              <NavIcon name="users" />
+              <span>Users</span>
+            </Link>
+          )}
         </nav>
 
         <div className="admin-sidebar-footer">
           <div className="admin-user-row">
             <span aria-hidden="true" className="admin-avatar">
-              {initials}
+              {user.role === 'admin' ? (
+                /* eslint-disable-next-line @next/next/no-img-element */
+                <img
+                  alt=""
+                  className="admin-avatar-img"
+                  src="/images/admin-avatar.jpg"
+                />
+              ) : (
+                initials
+              )}
             </span>
             <div className="admin-user-meta">
               <strong>{user.full_name}</strong>
               <small>{user.email}</small>
             </div>
+            <Badge tone={user.role === 'admin' ? 'info' : 'neutral'}>
+              {user.role}
+            </Badge>
           </div>
           <button
-            className="admin-btn"
+            className="admin-btn admin-signout-btn"
             onClick={() => void handleLogout()}
             type="button"
           >
@@ -309,18 +584,31 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
 
       <div className="admin-content-col">
         <header className="admin-topbar">
-          <form className="admin-search-bar" onSubmit={handleQuickSearch}>
-            <NavIcon name="search" />
-            <input
-              aria-label="Search conversations"
-              onChange={(event) => setQuickSearch(event.target.value)}
-              placeholder="Search conversations…"
-              value={quickSearch}
-            />
-            <button className="admin-search-submit" type="submit">
-              Search
+          <div className="admin-topbar-left">
+            <button
+              aria-controls="admin-sidebar"
+              aria-expanded={sidebarOpen}
+              aria-label="Open navigation"
+              className="admin-menu-btn"
+              onClick={() => setSidebarOpen((open) => !open)}
+              type="button"
+            >
+              <NavIcon name="menu" />
             </button>
-          </form>
+
+            <form className="admin-search-bar" onSubmit={handleQuickSearch}>
+              <NavIcon name="search" />
+              <input
+                aria-label="Search conversations"
+                onChange={(event) => setQuickSearch(event.target.value)}
+                placeholder="Search conversations…"
+                value={quickSearch}
+              />
+              <button className="admin-search-submit" type="submit">
+                Search
+              </button>
+            </form>
+          </div>
 
           <div className="admin-topbar-right">
             <div
@@ -330,6 +618,7 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
             >
               <button
                 aria-label="Light mode"
+                aria-pressed={theme === 'light'}
                 className={theme === 'light' ? 'is-active' : ''}
                 onClick={() => applyTheme('light')}
                 title="Light mode"
@@ -339,6 +628,7 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
               </button>
               <button
                 aria-label="Dark mode"
+                aria-pressed={theme === 'dark'}
                 className={theme === 'dark' ? 'is-active' : ''}
                 onClick={() => applyTheme('dark')}
                 title="Dark mode"
