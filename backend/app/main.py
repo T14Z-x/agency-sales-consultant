@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 import inspect
 import logging
 import secrets
@@ -15,7 +16,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.admin_auth import allowed_origins_list
 from app.admin_routes import router as admin_router
-from app.config import settings
+from app.config import settings, validate_production_settings
 from app.database import database_is_available, get_db, isolated_session
 from app.llm_adapter import (
     EXTRACT_HTTP_RETRY_ATTEMPTS,
@@ -255,19 +256,66 @@ def _require_active_lease(
             },
         )
 
+CORS_ALLOWED_METHODS = ["GET", "POST", "PATCH", "DELETE", "OPTIONS"]
+CORS_ALLOWED_HEADERS = ["Content-Type", "Accept"]
+CORS_EXPOSE_HEADERS = ["Retry-After"]
+_DOCS_PATHS = frozenset({"/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"})
+
+
+def _is_production_env() -> bool:
+    return (settings.app_env or "").strip().lower() == "production"
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    validate_production_settings(settings)
+    yield
+
+
 app = FastAPI(
     title="AI Sales Consultant API",
     version="0.1.0",
     description="Minimal API foundation for the consultative sales workflow.",
+    docs_url=None if _is_production_env() else "/docs",
+    redoc_url=None if _is_production_env() else "/redoc",
+    openapi_url=None if _is_production_env() else "/openapi.json",
+    lifespan=lifespan,
 )
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins_list(),
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=CORS_ALLOWED_METHODS,
+    allow_headers=CORS_ALLOWED_HEADERS,
+    expose_headers=CORS_EXPOSE_HEADERS,
 )
+
+
+@app.middleware("http")
+async def apply_security_headers(request: Request, call_next):
+    is_prod = _is_production_env()
+    if is_prod and request.url.path in _DOCS_PATHS:
+        response: Response = JSONResponse(status_code=404, content={"detail": "Not Found"})
+    else:
+        response = await call_next(request)
+
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    response.headers["X-Frame-Options"] = "DENY"
+
+    if request.url.path.startswith("/api/admin") or request.url.path.startswith("/api/conversations"):
+        response.headers.setdefault("Cache-Control", "no-store")
+
+    if is_prod and request.url.scheme == "https":
+        response.headers.setdefault(
+            "Strict-Transport-Security",
+            "max-age=31536000; includeSubDomains",
+        )
+    return response
+
+
 app.include_router(admin_router)
 
 

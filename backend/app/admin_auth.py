@@ -5,6 +5,7 @@ import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from urllib.parse import urlparse
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerifyMismatchError
@@ -74,6 +75,8 @@ def clear_session_cookie(response: Response) -> None:
         key=SESSION_COOKIE_NAME,
         path="/",
         samesite="lax",
+        httponly=True,
+        secure=settings.app_env.lower() == "production",
     )
 
 
@@ -100,9 +103,28 @@ def record_audit_event(
 
 
 def require_origin_check(request: Request) -> None:
+    """Enforce trusted Origin/Referer on state-changing Admin endpoints."""
+    allowed = set(allowed_origins_list())
     origin = request.headers.get("origin")
-    if origin and origin not in allowed_origins_list():
-        raise HTTPException(status_code=403, detail="Origin not allowed")
+    if origin is not None:
+        if origin not in allowed:
+            raise HTTPException(status_code=403, detail="Origin not allowed")
+        return
+
+    referer = request.headers.get("referer")
+    if referer:
+        parsed = urlparse(referer)
+        referer_origin = (
+            f"{parsed.scheme}://{parsed.netloc}"
+            if parsed.scheme and parsed.netloc
+            else ""
+        )
+        if referer_origin not in allowed:
+            raise HTTPException(status_code=403, detail="Origin not allowed")
+        return
+
+    if settings.app_env.strip().lower() == "production":
+        raise HTTPException(status_code=403, detail="Origin header required")
 
 
 def _as_utc(value: datetime) -> datetime:

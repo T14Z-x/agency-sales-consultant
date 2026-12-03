@@ -348,6 +348,17 @@ def test_untrusted_cross_origin_state_changing_requests_rejected(visitor_env):
 
 def test_production_origin_requirement_and_secure_cookie_attributes(visitor_env, monkeypatch):
     monkeypatch.setattr(settings, "app_env", "production")
+    monkeypatch.setattr(
+        settings,
+        "app_secret_key",
+        "prod-visitor-test-secret-with-high-entropy-9876543210!",
+    )
+    monkeypatch.setattr(
+        settings,
+        "database_url",
+        "postgresql+psycopg://prod_user:s3cure_pw@db.internal.agency:5432/ai_sales_prod",
+    )
+    monkeypatch.setattr(settings, "allowed_origins", "https://agency.example.com")
 
     with TestClient(app, base_url="https://testserver") as client:
         # Missing both Origin and Referer in production -> 403
@@ -357,7 +368,7 @@ def test_production_origin_requirement_and_secure_cookie_attributes(visitor_env,
         create_res = client.post(
             "/api/conversations",
             json={},
-            headers={"Origin": "http://localhost:3000"},
+            headers={"Origin": "https://agency.example.com"},
         )
         assert create_res.status_code == 200
         set_cookie = create_res.headers.get("set-cookie", "")
@@ -368,7 +379,7 @@ def test_production_origin_requirement_and_secure_cookie_attributes(visitor_env,
         # Revocation in production clears cookie with Secure attribute
         revoke_res = client.post(
             "/api/visitor/session/revoke",
-            headers={"Origin": "http://localhost:3000"},
+            headers={"Origin": "https://agency.example.com"},
         )
         assert revoke_res.status_code == 200
         del_cookie = revoke_res.headers.get("set-cookie", "")
