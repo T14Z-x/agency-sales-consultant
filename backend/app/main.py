@@ -17,6 +17,8 @@ from sqlalchemy.orm import Session, selectinload
 from app.admin_auth import allowed_origins_list
 from app.admin_routes import router as admin_router
 from app.config import settings, validate_production_settings
+from app.logging_config import configure_logging
+from app.request_id_middleware import RequestIDMiddleware
 from app.database import database_is_available, get_db, isolated_session
 from app.llm_adapter import (
     EXTRACT_HTTP_RETRY_ATTEMPTS,
@@ -83,7 +85,9 @@ from app.schemas import (
 )
 from app.storage import (
     StorageError,
+    delete_image,
     detect_image_mime_type,
+    get_storage_backend,
     read_image_bytes,
     sanitize_filename,
     save_image,
@@ -103,6 +107,8 @@ from app.visitor_auth import (
     revoke_visitor_session,
     rotate_visitor_session,
 )
+
+configure_logging(settings)
 
 logger = logging.getLogger(__name__)
 MAX_CONTEXT_MESSAGES = 12
@@ -257,9 +263,16 @@ def _require_active_lease(
         )
 
 CORS_ALLOWED_METHODS = ["GET", "POST", "PATCH", "DELETE", "OPTIONS"]
-CORS_ALLOWED_HEADERS = ["Content-Type", "Accept"]
-CORS_EXPOSE_HEADERS = ["Retry-After"]
+CORS_ALLOWED_HEADERS = ["Content-Type", "Accept", "X-Request-ID"]
+CORS_EXPOSE_HEADERS = ["Retry-After", "X-Request-ID"]
 _DOCS_PATHS = frozenset({"/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"})
+
+
+class _RequestIDFastAPI(FastAPI):
+    """FastAPI subclass wrapping the full middleware stack (outside ServerErrorMiddleware)."""
+
+    def build_middleware_stack(self):
+        return RequestIDMiddleware(super().build_middleware_stack())
 
 
 def _is_production_env() -> bool:
@@ -268,11 +281,21 @@ def _is_production_env() -> bool:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    configure_logging(settings)
     validate_production_settings(settings)
+    get_storage_backend(settings)
+    logger.info(
+        "Application startup validated",
+        extra={
+            "event": "app_startup",
+            "environment": settings.app_env,
+            "provider": settings.llm_provider,
+        },
+    )
     yield
 
 
-app = FastAPI(
+app = _RequestIDFastAPI(
     title="AI Sales Consultant API",
     version="0.1.0",
     description="Minimal API foundation for the consultative sales workflow.",
@@ -327,6 +350,12 @@ def handle_database_unavailable(request: Request, exc: SQLAlchemyError):
         request.method,
         request.url.path,
         type(exc).__name__,
+        extra={
+            "event": "database_unavailable",
+            "http_method": request.method,
+            "http_path": request.url.path,
+            "error_type": type(exc).__name__,
+        },
     )
     return JSONResponse(
         status_code=503,
@@ -642,35 +671,107 @@ async def upload_attachment(
             mime_type=detected_mime,
         )
     except StorageError as error:
-        logger.error("Failed to store uploaded image: %s", error)
+        logger.error(
+            "Failed to store uploaded image (%s)",
+            type(error).__name__,
+            extra={
+                "event": "attachment_storage_failed",
+                "conversation_id": conversation_id,
+                "attachment_id": attachment_id,
+                "error_type": type(error).__name__,
+            },
+        )
         raise HTTPException(
             status_code=500,
             detail="Could not store the uploaded image.",
         ) from error
 
+    original_filename = sanitize_filename(file.filename)
+    created_at = datetime.now(timezone.utc)
     attachment = MessageAttachmentRecord(
         id=attachment_id,
         conversation_id=conversation_id,
         message_id=None,
         storage_key=storage_key,
-        original_filename=sanitize_filename(file.filename),
+        original_filename=original_filename,
         mime_type=detected_mime,
         size_bytes=total_bytes,
         sha256=sha256_hex,
-        created_at=datetime.now(timezone.utc),
+        created_at=created_at,
     )
-    db.add(attachment)
-    db.commit()
-    db.refresh(attachment)
+
+    # Pre-commit failure (add/flush): no commit has been attempted, so best-effort
+    # cleanup of the newly stored file is safe.
+    try:
+        db.add(attachment)
+        db.flush()
+    except Exception:
+        try:
+            db.rollback()
+        except Exception as rollback_error:
+            logger.warning(
+                "Failed to roll back session after attachment flush failure (%s)",
+                type(rollback_error).__name__,
+                extra={
+                    "event": "attachment_flush_rollback_failed",
+                    "conversation_id": conversation_id,
+                    "attachment_id": attachment_id,
+                    "error_type": type(rollback_error).__name__,
+                },
+            )
+        try:
+            delete_image(storage_key)
+        except Exception as cleanup_error:
+            logger.warning(
+                "Failed to clean up newly stored attachment after DB flush failure (%s)",
+                type(cleanup_error).__name__,
+                extra={
+                    "event": "attachment_orphan_cleanup_failed",
+                    "conversation_id": conversation_id,
+                    "attachment_id": attachment_id,
+                    "error_type": type(cleanup_error).__name__,
+                },
+            )
+        raise
+
+    # Commit failure: outcome may be ambiguous (e.g. connection dropped after
+    # server-side commit), so retain the file rather than risking data loss.
+    try:
+        db.commit()
+    except Exception as commit_error:
+        try:
+            db.rollback()
+        except Exception as rollback_error:
+            logger.warning(
+                "Failed to roll back session after attachment commit failure (%s)",
+                type(rollback_error).__name__,
+                extra={
+                    "event": "attachment_commit_rollback_failed",
+                    "conversation_id": conversation_id,
+                    "attachment_id": attachment_id,
+                    "error_type": type(rollback_error).__name__,
+                },
+            )
+        logger.warning(
+            "Retaining uploaded attachment file because DB commit outcome is uncertain (%s)",
+            type(commit_error).__name__,
+            extra={
+                "event": "attachment_commit_uncertain_file_retained",
+                "conversation_id": conversation_id,
+                "attachment_id": attachment_id,
+                "error_type": type(commit_error).__name__,
+            },
+        )
+        raise
 
     return AttachmentUploadResponse(
-        id=attachment.id,
-        conversation_id=attachment.conversation_id,
-        mime_type=attachment.mime_type,
-        original_filename=attachment.original_filename,
-        size_bytes=attachment.size_bytes,
-        url=_attachment_url(attachment.conversation_id, attachment.id),
-        created_at=attachment.created_at,
+        id=attachment_id,
+        conversation_id=conversation_id,
+        mime_type=detected_mime,
+        original_filename=original_filename,
+        size_bytes=total_bytes,
+        url=_attachment_url(conversation_id, attachment_id),
+        created_at=created_at,
     )
 
 
@@ -1238,7 +1339,16 @@ def send_message(
                 "PostgreSQL saved the prospect message; no assistant reply was saved.",
                 started_at=step_started,
             )
-            logger.error("Model provider configuration is missing or invalid: %s", error)
+            logger.error(
+                "Model provider configuration is missing or invalid (%s)",
+                type(error).__name__,
+                extra={
+                    "event": "llm_configuration_error",
+                    "conversation_id": conversation_id,
+                    "provider": settings.llm_provider,
+                    "error_type": type(error).__name__,
+                },
+            )
             raise HTTPException(
                 status_code=503,
                 detail=_trace_error(
@@ -1261,7 +1371,15 @@ def send_message(
                 "PostgreSQL saved the prospect message; no assistant reply was saved.",
                 started_at=step_started,
             )
-            logger.warning("Model provider returned a repeated assistant reply")
+            logger.warning(
+                "Model provider returned a repeated assistant reply",
+                extra={
+                    "event": "llm_repeated_reply",
+                    "conversation_id": conversation_id,
+                    "provider": settings.llm_provider,
+                    "error_type": type(error).__name__,
+                },
+            )
             raise HTTPException(
                 status_code=503,
                 detail=_trace_error(
@@ -1284,7 +1402,16 @@ def send_message(
                 "PostgreSQL saved the prospect message; no assistant reply was saved.",
                 started_at=step_started,
             )
-            logger.warning("Model provider request failed: %s", type(error).__name__)
+            logger.warning(
+                "Model provider request failed: %s",
+                type(error).__name__,
+                extra={
+                    "event": "llm_provider_error",
+                    "conversation_id": conversation_id,
+                    "provider": settings.llm_provider,
+                    "error_type": type(error).__name__,
+                },
+            )
             raise HTTPException(
                 status_code=503,
                 detail=_trace_error(
