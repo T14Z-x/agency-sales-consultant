@@ -2,9 +2,9 @@
 
 **Project:** Agency Sales Consultant — AI Agent & Consultative Sales System
 **Repository:** `t14z-x/agency-sales-consultant`
-**Baseline:** `feature/website-assistant-integration` (stable checkpoint `v0.4.0` on `main`)
+**Baseline:** `feature/website-assistant-integration` (Phase 3 verified through commit `34858ee`; stable checkpoint `v0.4.0` on `main`)
 **License:** MIT
-**Report Date:** 2026-11-30
+**Report Date:** 2026-12-03
 **Purpose:** Consolidated report on the AI agent's design, capabilities, architecture, governance, and verification status.
 
 ---
@@ -46,11 +46,12 @@ The agent supports discovery and cross-division scoping across four divisions:
 
 | Layer | Technology | Role |
 |---|---|---|
-| **Frontend** | Next.js 14 (App Router), React 18, TypeScript, CSS Tokens & Modules | Visitor chat, floating widget, 14-screen Admin Console |
-| **Backend API** | Python 3.14, FastAPI, SQLAlchemy, Pydantic | REST API, business rules, auth, rate limiting, spending controls, agent orchestration |
-| **Database** | PostgreSQL (Dockerized local) + 17 versioned SQL migrations | Relational state, concurrency fencing, audit logs, catalogue, leads, prompt versions |
+| **Frontend** | Next.js 15 (`15.5.29`, App Router), React 18, TypeScript, CSS Tokens & Modules | Visitor chat, floating widget, 14-screen Admin Console, security headers & `CSP-Report-Only` |
+| **Backend API** | Python 3.12+ (CI on 3.14), FastAPI (`0.133.0`), Starlette (`1.3.1`), SQLAlchemy, Pydantic | REST API, business rules, auth, rate limiting, spending controls, production config & header hardening |
+| **Database** | PostgreSQL 16 + 17 versioned SQL migrations (`schema_migrations` ledger) | Relational state, configurable QueuePool pooling, advisory-locked migrations, concurrency fencing, audit logs |
 | **AI Provider** | Application-owned `llm_adapter` (Google Gemini + optional Ollama) | Language understanding, multimodal vision, structured fact extraction |
-| **Testing & CI** | Pytest (backend), Vitest + Testing Library (frontend), GitHub Actions | Regression, concurrency, security, and build verification |
+| **Packaging & Ops** | Multi-stage `backend/Dockerfile` (non-root `appuser`), `run_migrations.py`, `run_retention.py` | Read-only production backend container, checksummed migrations, standalone advisory-locked retention CLI |
+| **Testing & CI** | Pytest (backend + PG 16), Vitest `4.1.12` + Testing Library, Playwright E2E, GitHub Actions (3 jobs) | Regression, concurrency, security, pooling, retention, and build verification |
 
 ### High-Level Agent Architecture
 
@@ -121,7 +122,8 @@ sequenceDiagram
 | `retention.py` | Idempotent dry-run & live data retention cleanup + storage deletion retry queue |
 | `storage.py` | Image validation, magic-byte/MIME checks, local storage, deletion job processing |
 | `models.py` / `schemas.py` | SQLAlchemy ORM models and strict Pydantic validation schemas |
-| `database.py` / `config.py` | DB session lifecycle, isolated transaction helpers, typed environment configuration |
+| `database.py` / `config.py` | Validated DB QueuePool settings (`DB_POOL_*`), SQLite-safe engine creation, session lifecycle, isolated transactions, production config validation |
+| `run_migrations.py` / `run_retention.py` | Standalone CLIs for ledgered/advisory-locked SQL migrations and dry-run-by-default retention cleanup |
 
 ---
 
@@ -142,7 +144,10 @@ The PostgreSQL schema is managed through **17 ordered, versioned SQL migrations*
 | `016` | `must_change_password` flag for forced first-login rotation |
 | `017` | Message-turn processing state, lease expiration, and fencing tokens for concurrency safety |
 
-### Concurrency & Retry Remediation
+### Operational Reliability & Concurrency Hardening
+- **Migration Ledger & Advisory Locking (`backend/run_migrations.py`):** Tracks applied migrations in `schema_migrations` with SHA-256 checksums, verifies previously applied checksums before running pending migrations, executes each migration + ledger insert atomically inside a transaction, serializes runners with a PostgreSQL session-level advisory lock, supports read-only `--dry-run`, and safely adopts complete pre-ledger databases via verified `--baseline-existing` (refusing incomplete or ambiguous schemas). Migrations never run automatically during FastAPI startup.
+- **Configurable Database Pooling (`backend/app/config.py`, `backend/app/database.py`):** Exposes validated `DB_POOL_SIZE` (default `5`), `DB_MAX_OVERFLOW` (default `10`), `DB_POOL_TIMEOUT_SECONDS` (default `30`), `DB_POOL_RECYCLE_SECONDS` (default `1800`), and `DB_POOL_PRE_PING` (default `true`) for PostgreSQL `QueuePool` engines (sized per worker) while omitting incompatible pool kwargs on SQLite.
+- **Standalone Retention CLI (`backend/run_retention.py`):** Reuses `app.retention.run_retention_cleanup()` without duplicating logic, defaults to `--dry-run` (requiring explicit `--execute` for deletions), holds a PostgreSQL session-level advisory lock on a dedicated pinned physical `Connection` across cleanup and audit commits, logs `action="retention.run.cli"` with `actor_user_id=None`, and avoids leaking secrets or personal data.
 - **Turn Fencing & Lease Reclamation:** prevents duplicate provider calls and race conditions on double-clicks/concurrent tabs sharing a `client_message_id`. Active turns hold a time-bounded lease (renewed during long calls); stale leases from crashed workers are safely reclaimed.
 - **Isolated Transactions & Lead Serialization:** separates short DB transactions from external LLM network I/O and serializes concurrent lead upserts to eliminate deadlocks and duplicate rows.
 - **Graceful Client Retry:** `useVisitorChat` handles HTTP `409 message_in_progress` by honoring `Retry-After`, preserving `client_message_id`, deduplicating replayed replies, and bounding retries.
@@ -157,7 +162,9 @@ The PostgreSQL schema is managed through **17 ordered, versioned SQL migrations*
 | **Visitor Privacy & Consent** | Explicit AI disclosure banner & privacy modal (EN/BN), withdrawable/re-enableable AI processing consent, JSON conversation export, visitor deletion requests, idempotent admin retention cleanup (Dry Run + Execute) with retryable file deletion jobs. |
 | **AI Spending Protection** | Pre-call worst-case cost reservation, post-call token reconciliation, daily & monthly USD caps, fail-closed `503` if token pricing is unconfigured, one-click **Emergency Pause AI** kill switch. |
 | **SSRF & Input Hardening** | URL audit blocks private/loopback/link-local ranges and non-HTTP schemes; uploads restricted to validated PNG/JPEG/WebP under 5 MB; all model outputs and API inputs schema-validated. |
-| **Public-Release Audit** | Full audit of all tracked files and commits across branches/tags confirmed **zero secrets, API keys, tokens, private keys, or customer uploads** in code or Git history. `.env*`, `uploads/`, `.agents/`, and `*.tsbuildinfo` are excluded via `.gitignore`. |
+| **Production & Transport Hardening** | Backend enforces strict production config validation at startup (`lifespan`), security response headers, CORS allowlist hardening, trusted proxy IP validation, and split production/dev requirements (`backend/requirements.txt` vs `requirements-dev.txt`). Frontend (`next.config.mjs`) serves hardened security headers and `CSP-Report-Only`. |
+| **Backend Container Security** | Multi-stage `backend/Dockerfile` (`python:3.12-slim`, repo-root context with strict allowlist `.dockerignore`) runs as non-root `appuser` (UID/GID `10001`), mounts `/opt/venv`, `/app/backend`, and `/app/prompts` root-owned read-only, leaves only `/app/uploads` writable (`0750`), and configures a `/ready` health check. |
+| **Public-Release Audit** | Full audit of tracked files and commits confirmed **zero secrets, API keys, tokens, private keys, customer uploads, or machine-specific local paths** in code or documentation (local paths removed in `ede103d`). `.env*`, `uploads/`, `.agents/`, and `*.tsbuildinfo` are excluded via `.gitignore`. |
 
 ---
 
@@ -183,11 +190,12 @@ A four-phase redesign unified the frontend into a cohesive editorial B2B SaaS pr
 
 | Verification Layer | Scope | Latest Verified Result |
 |---|---|---|
-| **Backend (Pytest)** | 14 suites (main, admin, admin_users, visitor_auth, sales_intelligence, llm_adapter, url_audit, rate_limit_and_usage, privacy_and_retention, prompt_versions, prompt_management_api, eval_scenarios, eval_contradiction_detection, postgres_concurrency) | Offline-mocked deterministic execution; PostgreSQL concurrency verified against dedicated test DB |
-| **Frontend Unit (Vitest)** | 26 files covering `useVisitorChat`, Visitor Chat & Widget components, 6 shared UI primitives, Admin routes & auth | **26 / 26 files — 146 / 146 tests passed** |
-| **Frontend Build** | `npm --prefix frontend run build` (Next.js 14.2.35, ESLint, type validity, static generation) | **Passed (exit 0)** — 19 / 19 routes built |
+| **Backend Unit Suite (Pytest / SQLite)** | Offline-mocked deterministic suites covering API, RBAC, visitor auth, sales intelligence, LLM adapter, URL audit, rate limits/usage, privacy/retention, prompts, eval scenarios, migrations, DB pooling, and retention CLI | **210 passed, 0 failed, 9 skipped** (the 9 skipped tests are PostgreSQL 16 integration tests when `TEST_POSTGRES_URL` is unset) |
+| **PostgreSQL 16 Integration Suite** | Dedicated run (`backend/tests/test_postgres_concurrency.py`) against isolated PostgreSQL 16 test DB (`127.0.0.1:5433/ai_sales_test`) covering message fencing, spending caps, rate limits, migration advisory locking/rollback/baseline, and retention advisory-lock contention/release | **9 / 9 passed, 0 failed, 0 skipped** |
+| **Frontend Unit (Vitest `4.1.12`)** | 26 files covering `useVisitorChat`, Visitor Chat & Widget components, 6 shared UI primitives, Admin routes & auth (`vitest.config.mts`) | **26 / 26 files — 146 / 146 tests passed** |
+| **Frontend Build** | `npm --prefix frontend run build` (Next.js `15.5.29`, ESLint, type validity, static generation) | **Passed (exit 0)** — 19 / 19 routes built |
 | **Static & Diff Hygiene** | `git diff --check`, TypeScript `tsc --noEmit` | Clean; 0 TypeScript errors in application code |
-| **CI Pipeline** | `.github/workflows/ci.yml` on `main` pushes & PRs | `pytest -q` (backend) + `npm run build` (frontend) |
+| **CI Pipeline** | `.github/workflows/ci.yml` on `main` pushes & PRs | 3 jobs: `Backend tests`, `Backend PostgreSQL 16 concurrency tests`, `Frontend unit tests and build` |
 
 ---
 
@@ -196,14 +204,14 @@ A four-phase redesign unified the frontend into a cohesive editorial B2B SaaS pr
 ### Completed & Verified
 - Full-stack consultative visitor chat and embeddable floating widget (EN/BN, multimodal image understanding, SSRF-safe URL audit, human handoff, privacy/consent controls).
 - Complete 14-screen RBAC Admin & Operator Console with shared semantic design system, accessible `ConfirmDialog`, prompt lifecycle manager, AI spending protection, and audit logging.
-- PostgreSQL message-turn concurrency hardening (Migration `017`) and client-side HTTP `409 message_in_progress` retry handling.
-- Full public-release security audit confirming zero secrets in code or Git history.
+- Phase 3 security & dependency upgrades (FastAPI `0.133.0`, Starlette `1.3.1`, `python-multipart==0.0.34`, Next.js `15.5.29`, Vitest `4.1.12`, production config/header/CORS/proxy hardening).
+- Phase 3B-1 backend production containerization (`backend/Dockerfile` with non-root `appuser`, read-only code/venv, `/ready` health check, and repo-root `.dockerignore`).
+- Phase 3C operational reliability: migration ledger/checksums/advisory locking (`backend/run_migrations.py`), configurable SQLAlchemy `QueuePool` (`DB_POOL_*`), standalone advisory-locked retention CLI (`backend/run_retention.py`), and PostgreSQL 16 integration verification (`9/9` passed).
 
 ### Known Limitations & Planned Follow-Up
-1. **Production Deployment & Website Integration:** repository is a verified local/staging prototype; production container deployment, reverse-proxy TLS, cross-origin widget embedding, and scheduled retention cron jobs are the next operational phase.
+1. **Hosting & Website Integration:** Hosting provider, reverse-proxy TLS, cross-origin widget embedding on the live agency domain, and production scheduler wiring for `run_retention.py` remain to be finalized once hosting is selected.
 2. **Legacy Test Mock Typing:** four pre-existing Admin unit test files contain 22 non-blocking strict-TS mock typing errors under standalone `tsc --noEmit` (Next.js build and all 146 Vitest tests pass).
-3. **Optional Public-Repo Hygiene:** two internal milestone/handoff markdown files contain local developer filesystem paths; replacing them with relative paths is optional prior to making the repository public.
-4. **Future Commercial Enhancements:** quote approval workflows, CRM webhooks, semantic `pgvector` retrieval at scale, and additional channels (WhatsApp/email) remain deferred to post-MVP phases.
+3. **Future Commercial Enhancements:** quote approval workflows, CRM webhooks, semantic `pgvector` retrieval at scale, and additional channels (WhatsApp/email) remain deferred to post-MVP phases.
 
 ### Milestone Status Summary
 
@@ -220,10 +228,18 @@ A four-phase redesign unified the frontend into a cohesive editorial B2B SaaS pr
 
 ## 10. Quick-Start & Operations Reference
 
+> **Pre-deploy database rule:** Migrations never run automatically during FastAPI startup. Always back up and verify the target database schema, then apply pending migrations (including `014`–`017` on existing databases) **before** deploying the new backend release.
+
 ```bash
-# 1. Start local PostgreSQL and apply all 17 migrations
+# 1. Start local PostgreSQL and inspect / apply migrations safely
 docker compose up -d postgres
+python backend/run_migrations.py --dry-run
 python backend/run_migrations.py
+
+# For an existing complete pre-ledger database (001-017 present, no schema_migrations table):
+# --baseline-existing verifies all 17 schema signatures and refuses partial/ambiguous schemas.
+python backend/run_migrations.py --baseline-existing --dry-run
+python backend/run_migrations.py --baseline-existing
 
 # 2. Configure environment (copy .env.example -> .env and set local LLM_API_KEY)
 cp .env.example .env
@@ -234,6 +250,13 @@ cd backend && python create_admin.py --email admin@agency.local --name "Agency A
 # 4. Run Backend (http://localhost:8000) and Frontend (http://localhost:3000)
 uvicorn app.main:app --app-dir backend --reload --host 0.0.0.0 --port 8000
 npm --prefix frontend run dev
+
+# 5. Build the production backend container image from the repository root
+docker build -f backend/Dockerfile -t ai-sales-backend:local .
+
+# 6. Run scheduled retention cleanup (defaults to --dry-run; requires explicit --execute to delete)
+python backend/run_retention.py
+python backend/run_retention.py --execute --batch-size 100
 ```
 
 ---

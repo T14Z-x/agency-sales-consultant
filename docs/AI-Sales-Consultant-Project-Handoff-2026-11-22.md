@@ -1,7 +1,9 @@
-# AI Sales Consultant --- Project Handoff & Current Working State
+# AI Sales Consultant --- Project Handoff (Historical Snapshot: 23 November 2026)
 
-**Last updated:** 23 November 2026\
-**Purpose:** Preserve the project context, verified Git state, completed work, unresolved items, and exact next steps so another ChatGPT conversation or AI coding agent can resume cleanly.
+> **Historical Snapshot Notice:** This document is a **dated historical handoff snapshot from 23 November 2026** (captured at commit `17b2e45`). It is preserved for project history and does **not** reflect current Phase 3 status, dependency versions, or latest test counts. For current repository status, refer to `docs/PROJECT-REPORT.md`, `docs/AI-Agent-Consultant-Report.md`, `docs/26-master-milestone-tracker.md`, and `git log`.
+
+**Snapshot date:** 23 November 2026\
+**Historical purpose:** Preserved the project context, verified Git state at `17b2e45`, completed work, unresolved items, and next steps as of 23 November 2026.
 
 ------------------------------------------------------------------------
 
@@ -215,7 +217,7 @@ The IDE Agent reported 13 tests across those files (`admin-lib.test.ts`, `admin-
 2. Some error-banner assertions in `admin-users.test.tsx` and `admin-prompts.test.tsx` could run before asynchronous `loadAll()` refreshes finished.
 3. Authentication coverage was missing useful cases (normal logout, logout while password change is required, incorrect current password, minimum 10-character password validation, duplicate-submit prevention, login page behavior without unnecessary `/auth/me` request, empty login submission, and Operator forced-password-change behavior).
 
-A scoped correction task was started (`npm --prefix frontend run test:unit -- tests/unit/admin-auth.test.tsx`), and the session stopped while that test was still running because the laptop heated up.
+A scoped correction task was started (`npm --prefix frontend run test:unit -- tests/unit/admin-auth.test.tsx`), and the session was interrupted before that run completed.
 
 ### Current state (23 November 2026 inspection)
 - Filesystem & Git check confirms all four files (`frontend/tests/unit/admin-auth.test.tsx`, `frontend/tests/unit/admin-lib.test.ts`, `frontend/tests/unit/admin-prompts.test.tsx`, `frontend/tests/unit/admin-users.test.tsx`) now exist and are **tracked in Git** on `feature/website-assistant-integration`.
@@ -273,17 +275,17 @@ When resuming in a new ChatGPT conversation or IDE Agent session:
 4. **Resolve the ISS-08 Phase 2 uncertainty** without assuming the four `admin-*.test.*` files passed.
 5. **Work one small task at a time.**
 6. **Review each IDE Agent report completely** before issuing the next task.
-7. **Avoid unnecessary heavy operations** (no broad repo scans, no parallel heavy test suites, no repeated full production builds) because the laptop can overheat.
+7. **Keep verification targeted and incremental** (prefer focused test runs before broad builds).
 8. **Never push or merge without explicit user approval.**
 
-### Recommended immediate task
+### Recommended immediate task (as of 23 November 2026)
 After confirming the active branch (`feature/website-assistant-integration`), run **only** the targeted `admin-auth.test.tsx` test first:
 
 ```bash
 npm --prefix frontend run test:unit -- tests/unit/admin-auth.test.tsx
 ```
 
-If that passes cleanly and hardware temperature stays normal, run the four ISS-08 Phase 2 admin unit test files together:
+If that passes cleanly, run the four ISS-08 Phase 2 admin unit test files together:
 
 ```bash
 npm --prefix frontend run test:unit -- tests/unit/admin-auth.test.tsx tests/unit/admin-lib.test.ts tests/unit/admin-prompts.test.tsx tests/unit/admin-users.test.tsx
@@ -303,7 +305,6 @@ npm --prefix frontend run test:unit -- tests/unit/admin-auth.test.tsx tests/unit
 - **No automatic Git operations** (never commit, push, or merge without explicit user approval).
 - **Explain technical steps simply and practically.**
 - **Review complete IDE Agent reports before proceeding.**
-- **Hardware safety:** The user works on Ubuntu Linux with VS Code on a laptop that can overheat during heavy scans, builds, or test runs; keep tasks lightweight and stop promptly if it heats up.
 
 ## 10. Message to start a new ChatGPT conversation
 
