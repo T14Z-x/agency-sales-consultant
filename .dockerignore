@@ -1,0 +1,29 @@
+# Strict deny-by-default Docker build context for repository-root builds.
+# Excludes frontend/, .venv/, .git/, .env*, uploads/, docs/, scripts/,
+# backend/tests/ (including all Phase 2C-2 Gemini test files), and all
+# unrelated development artifacts.
+*
+
+# Allowlist only production backend runtime files and root prompt presets
+!backend/requirements.txt
+!backend/app/
+!backend/app/**
+!backend/migrations/
+!backend/migrations/**
+!backend/run_migrations.py
+!backend/run_retention.py
+!backend/create_admin.py
+!prompts/human.md
+!prompts/classic.md
+
+# Re-exclude any caches, compiled bytecode, or secrets inside allowlisted trees
+**/__pycache__/
+**/*.py[cod]
+**/*$py.class
+**/.env
+**/.env.*
+**/.pytest_cache/
+**/*.db
+**/*.sqlite
+**/*.sqlite3
+**/*.log
