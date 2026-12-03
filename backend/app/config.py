@@ -62,6 +62,11 @@ class Settings(BaseSettings):
     app_env: str = "development"
     app_secret_key: str = DEFAULT_APP_SECRET_KEY
     database_url: str = DEFAULT_DATABASE_URL
+    db_pool_size: int = Field(default=5, ge=1, le=100)
+    db_max_overflow: int = Field(default=10, ge=0, le=200)
+    db_pool_timeout_seconds: int = Field(default=30, ge=5, le=120)
+    db_pool_recycle_seconds: int = Field(default=1800, ge=60, le=86400)
+    db_pool_pre_ping: bool = True
     llm_provider: str = "google"
     llm_model: str = "gemini-3.1-flash-lite"
     llm_api_key: str = ""

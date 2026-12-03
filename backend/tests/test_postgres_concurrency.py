@@ -15,6 +15,7 @@ from decimal import Decimal
 import os
 import threading
 from urllib.parse import urlparse
+import uuid
 
 import pytest
 from fastapi.testclient import TestClient
@@ -42,8 +43,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-@pytest.fixture
-def pg_env(tmp_path, monkeypatch):
+def _require_isolated_postgres_url() -> str:
     assert TEST_POSTGRES_URL.startswith("postgresql"), (
         "TEST_POSTGRES_URL must point to PostgreSQL, never SQLite."
     )
@@ -54,6 +54,12 @@ def pg_env(tmp_path, monkeypatch):
     assert parsed_url.port == 5433, (
         "TEST_POSTGRES_URL must target port 5433 to avoid ever connecting to the dev database on port 5432."
     )
+    return TEST_POSTGRES_URL
+
+
+@pytest.fixture
+def pg_env(tmp_path, monkeypatch):
+    _require_isolated_postgres_url()
     monkeypatch.setattr(settings, "upload_dir", str(tmp_path / "uploads"))
     monkeypatch.setattr(settings, "llm_api_key", "")
     monkeypatch.setattr(settings, "llm_input_cost_per_1m_tokens", 0.10)
@@ -291,3 +297,203 @@ def test_postgres_verify_ai_available_releases_global_budget_guard_lock(pg_env):
             assert reconciled.status == "failed"
             assert reconciled.error_code == "lease_expired"
             second_db.rollback()
+
+
+# ---------------------------------------------------------------------------
+# PostgreSQL 16 Migration Ledger, Advisory Lock & Rollback Integration Tests
+# ---------------------------------------------------------------------------
+
+
+def _pg_schema_url(base_url: str, schema_name: str) -> str:
+    sep = "&" if "?" in base_url else "?"
+    return f"{base_url}{sep}options=-csearch_path%3D{schema_name}"
+
+
+def test_postgres_concurrent_migration_runners_serialize_with_advisory_lock():
+    import psycopg
+    import run_migrations as rm
+
+    base_url = _require_isolated_postgres_url()
+    schema_name = f"mig_test_conc_{uuid.uuid4().hex[:10]}"
+    raw_base = base_url.replace("postgresql+psycopg://", "postgresql://")
+    schema_url = _pg_schema_url(base_url, schema_name)
+
+    with psycopg.connect(raw_base, autocommit=True) as admin_conn:
+        admin_conn.execute(f"CREATE SCHEMA {schema_name}")
+    try:
+        results: list[rm.MigrationRunResult] = []
+        errors: list[Exception] = []
+
+        def worker() -> None:
+            try:
+                results.append(rm.run_migrations(database_url=schema_url))
+            except Exception as exc:
+                errors.append(exc)
+
+        t1 = threading.Thread(target=worker)
+        t2 = threading.Thread(target=worker)
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+
+        assert errors == []
+        assert len(results) == 2
+        applied_counts = sorted(len(r.applied) for r in results)
+        assert applied_counts == [0, 17]
+    finally:
+        with psycopg.connect(raw_base, autocommit=True) as admin_conn:
+            admin_conn.execute(f"DROP SCHEMA IF EXISTS {schema_name} CASCADE")
+
+
+def test_postgres_migration_failure_rolls_back_and_recovers(tmp_path):
+    import psycopg
+    import run_migrations as rm
+
+    base_url = _require_isolated_postgres_url()
+    schema_name = f"mig_test_rb_{uuid.uuid4().hex[:10]}"
+    raw_base = base_url.replace("postgresql+psycopg://", "postgresql://")
+    schema_url = _pg_schema_url(base_url, schema_name)
+
+    (tmp_path / "001_create_alpha.sql").write_text(
+        "CREATE TABLE alpha (id INT PRIMARY KEY);",
+        encoding="utf-8",
+    )
+    (tmp_path / "002_fail_midway.sql").write_text(
+        "CREATE TABLE beta (id INT PRIMARY KEY);\nINVALID SYNTAX HERE;",
+        encoding="utf-8",
+    )
+
+    with psycopg.connect(raw_base, autocommit=True) as admin_conn:
+        admin_conn.execute(f"CREATE SCHEMA {schema_name}")
+    try:
+        with pytest.raises(psycopg.Error):
+            rm.run_migrations(database_url=schema_url, migrations_path=tmp_path)
+
+        # beta must NOT exist (rolled back) and 002 must NOT be in schema_migrations
+        with psycopg.connect(
+            schema_url.replace("postgresql+psycopg://", "postgresql://")
+        ) as check_conn:
+            beta = check_conn.execute("SELECT to_regclass('beta')").fetchone()
+            assert beta is not None and beta[0] is None
+            rows = check_conn.execute(
+                "SELECT filename FROM schema_migrations ORDER BY filename"
+            ).fetchall()
+            assert [r[0] for r in rows] == ["001_create_alpha.sql"]
+
+        # Fix 002 and re-run -> recovers cleanly
+        (tmp_path / "002_fail_midway.sql").write_text(
+            "CREATE TABLE beta (id INT PRIMARY KEY);",
+            encoding="utf-8",
+        )
+        recovered = rm.run_migrations(database_url=schema_url, migrations_path=tmp_path)
+        assert recovered.already_applied == ["001_create_alpha.sql"]
+        assert recovered.applied == ["002_fail_midway.sql"]
+    finally:
+        with psycopg.connect(raw_base, autocommit=True) as admin_conn:
+            admin_conn.execute(f"DROP SCHEMA IF EXISTS {schema_name} CASCADE")
+
+
+def test_postgres_baseline_existing_adopts_complete_and_refuses_partial_schema():
+    import psycopg
+    import run_migrations as rm
+
+    base_url = _require_isolated_postgres_url()
+    schema_name = f"mig_test_base_{uuid.uuid4().hex[:10]}"
+    raw_base = base_url.replace("postgresql+psycopg://", "postgresql://")
+    schema_url = _pg_schema_url(base_url, schema_name)
+    raw_schema = schema_url.replace("postgresql+psycopg://", "postgresql://")
+
+    with psycopg.connect(raw_base, autocommit=True) as admin_conn:
+        admin_conn.execute(f"CREATE SCHEMA {schema_name}")
+    try:
+        # Apply only 001..005 manually (partial pre-ledger DB) -> baseline must refuse
+        with psycopg.connect(raw_schema, autocommit=True) as conn:
+            for path in rm.discover_migrations()[:5]:
+                conn.execute(path.read_text(encoding="utf-8"))
+
+        with pytest.raises(rm.BaselineVerificationError):
+            rm.run_migrations(database_url=schema_url, baseline_existing=True)
+
+        # Apply remaining 006..017 manually (complete pre-ledger DB) -> baseline succeeds
+        with psycopg.connect(raw_schema, autocommit=True) as conn:
+            for path in rm.discover_migrations()[5:]:
+                conn.execute(path.read_text(encoding="utf-8"))
+
+        baselined = rm.run_migrations(database_url=schema_url, baseline_existing=True)
+        assert len(baselined.baselined) == 17
+
+        # Follow-up dry-run shows 0 pending and 17 already applied
+        dry = rm.run_migrations(database_url=schema_url, dry_run=True)
+        assert len(dry.already_applied) == 17
+        assert dry.pending == []
+        assert dry.mismatches == []
+    finally:
+        with psycopg.connect(raw_base, autocommit=True) as admin_conn:
+            admin_conn.execute(f"DROP SCHEMA IF EXISTS {schema_name} CASCADE")
+
+
+def test_postgres_retention_advisory_lock_contention_and_release(monkeypatch):
+    from sqlalchemy import text
+    from app.config import Settings
+    from app.database import create_database_engine
+    import run_retention as rr
+
+    base_url = _require_isolated_postgres_url()
+    cfg = Settings(_env_file=None, app_env="development", database_url=base_url)
+
+    engine_a = create_database_engine(base_url, cfg)
+    engine_b = create_database_engine(base_url, cfg)
+    try:
+        # 1. Connection A holds the pinned retention advisory lock
+        with engine_a.connect() as conn_a:
+            assert rr._try_acquire_advisory_lock(conn_a) is True
+            try:
+                # 2. Connection B (via execute_retention_cli) MUST hit lock contention
+                cleanup_ran = False
+
+                def _spy_cleanup(*_args, **_kwargs):
+                    nonlocal cleanup_ran
+                    cleanup_ran = True
+                    return rr.RetentionRunSummary(dry_run=True)
+
+                monkeypatch.setattr(rr, "run_retention_cleanup", _spy_cleanup)
+                with pytest.raises(rr.RetentionLockContentionError):
+                    rr.execute_retention_cli(dry_run=True, cfg=cfg, engine=engine_b)
+                assert cleanup_ran is False
+            finally:
+                rr._release_advisory_lock(conn_a)
+
+        # 3. After A releases, B acquires, runs, and releases on success
+        monkeypatch.setattr(
+            rr,
+            "run_retention_cleanup",
+            lambda *_args, **_kwargs: rr.RetentionRunSummary(dry_run=True),
+        )
+        monkeypatch.setattr(rr, "record_audit_event", lambda *_args, **_kwargs: None)
+        res = rr.execute_retention_cli(dry_run=True, cfg=cfg, engine=engine_b)
+        assert res.dry_run is True
+
+        with engine_a.connect() as check_conn:
+            locks = check_conn.execute(
+                text("SELECT COUNT(*) FROM pg_locks WHERE locktype = 'advisory'")
+            ).scalar_one()
+            assert locks == 0
+
+        # 4. On exception inside cleanup, B STILL releases the advisory lock cleanly
+        monkeypatch.setattr(
+            rr,
+            "run_retention_cleanup",
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("pg cleanup boom")),
+        )
+        with pytest.raises(RuntimeError, match="pg cleanup boom"):
+            rr.execute_retention_cli(dry_run=True, cfg=cfg, engine=engine_b)
+
+        with engine_a.connect() as check_conn:
+            locks_after_err = check_conn.execute(
+                text("SELECT COUNT(*) FROM pg_locks WHERE locktype = 'advisory'")
+            ).scalar_one()
+            assert locks_after_err == 0
+    finally:
+        engine_a.dispose()
+        engine_b.dispose()
