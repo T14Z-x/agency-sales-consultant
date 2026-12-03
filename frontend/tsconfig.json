@@ -37,6 +37,7 @@
     ".next-e2e/types/**/*.ts"
   ],
   "exclude": [
-    "node_modules"
+    "node_modules",
+    "vitest.config.mts"
   ]
 }
