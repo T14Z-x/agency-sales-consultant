@@ -490,6 +490,36 @@ class AppSetting(Base):
     )
 
 
+class AIProviderCredential(Base):
+    __tablename__ = "ai_provider_credentials"
+
+    provider: Mapped[str] = mapped_column(String(32), primary_key=True)
+    encrypted_api_key: Mapped[str] = mapped_column(Text, nullable=False)
+    key_version: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="v1",
+        server_default="v1",
+    )
+    last_tested_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    last_test_status: Mapped[Optional[str]] = mapped_column(
+        String(24),
+        nullable=True,
+    )
+    updated_by: Mapped[Optional[str]] = mapped_column(
+        ForeignKey("admin_users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+
 class RateLimitCounter(Base):
     __tablename__ = "rate_limit_counters"
 
@@ -518,6 +548,15 @@ class RateLimitEvent(Base):
 
 class AIUsageLog(Base):
     __tablename__ = "ai_usage_logs"
+    __table_args__ = (
+        Index(
+            "idx_ai_usage_logs_conversation_status",
+            "conversation_id",
+            "status",
+            sqlite_where=text("conversation_id IS NOT NULL"),
+            postgresql_where=text("conversation_id IS NOT NULL"),
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     conversation_id: Mapped[Optional[str]] = mapped_column(

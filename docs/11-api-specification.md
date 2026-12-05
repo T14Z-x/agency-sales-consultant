@@ -55,7 +55,7 @@ The local development API also provides:
 - `POST /api/conversations/{conversation_id}/privacy-request`: handles `export` or conditional `delete` (immediate deletion when no active lead/handoff exists; otherwise creates an open `privacy_requests` review item).
 - **Rate limits & AI spending responses:** Public endpoints return `429 Too Many Requests` with `Retry-After` when rate limits are exceeded, and `503 Service Unavailable` with a safe user-facing message (preserving the visitor's message) when AI spending is paused, capped, or unconfigured.
 - **Admin AI Usage & Privacy endpoints:**
-  - `/api/admin/ai-usage/summary` & `PATCH /api/admin/ai-usage/settings`
+  - `/api/admin/ai-usage/summary` & `PATCH /api/admin/ai-usage/settings`. Summary daily/monthly metrics are scoped to their respective periods; per-conversation metrics use lifetime completed estimated costs plus pending reserved costs, including conversations with no activity in the current month, consistent with enforcement.
   - `DELETE /api/admin/leads/{lead_id}`, `DELETE /api/admin/conversations/{conversation_id}` (deletes associated lead PII + physical attachments while preserving `ai_usage_logs` without PII)
   - `GET /api/admin/privacy-requests`, `PATCH /api/admin/privacy-requests/{id}`, `POST /api/admin/retention/run` (`dry_run` / execution, `admin` only, audited).
 
@@ -101,6 +101,18 @@ Request human assistance. Validate availability and return a task/reference stat
 - `POST /api/v1/admin/knowledge/documents/{document_id}/approve`
 
 All admin routes require authentication, role authorization and audit logging. Quote approval must validate the quote record and authorized approver; do not accept free-form model output as the quote.
+
+### Admin AI provider configuration
+
+These local `/api/admin` endpoints are restricted to authenticated `admin` users. State-changing requests validate `Origin`/`Referer`; connection tests are rate-limited per administrator. Responses and audit metadata never include raw API keys, encrypted credentials or encryption keys.
+
+- `GET /api/admin/ai-config` — Returns provider, active approved model, key source, masked key hint, encryption readiness, connection status, and credential test/update timestamps. A configured key is reported as `configured_untested` unless a successful test is recorded; environment fallback remains available.
+- `POST /api/admin/ai-config/test-connection` — Accepts `{ "provider": "google", "api_key": "...", "model": "gemini-2.5-flash" }`. Validates the key and allowlisted model, then makes a bounded, minimal Gemini model metadata request. Returns a safe category (`ok`, `invalid_credentials`, `model_unavailable`, `rate_limited`, `timeout`, `service_unavailable`, or `provider_error`), status, message, and timestamp. Only a passing test returns a short-lived verification token. This endpoint never activates or stores the candidate key.
+- `POST /api/admin/ai-config/credentials` — Accepts `{ "provider": "google", "api_key": "...", "model": "...", "verification_token": "..." }`. Activates only the exact key, provider, model, and Admin identity bound to a non-expired successful test token. Credentials are encrypted before persistence; credential and selected model changes plus audit event commit atomically.
+- `PATCH /api/admin/ai-config/model` — Accepts `{ "provider": "google", "model": "gemini-2.5-flash" }`; rejects any model outside the server-side approved list.
+- `GET /api/admin/ai-config/audit-history?limit=20&offset=0` — Returns paginated connection-test, credential-activation and model-update audit records for authorized Admins.
+
+Connection tests do not alter active credentials, and a failed test cannot be activated. Changing the active model clears the current credential's tested status until the matching key/model pair is tested and activated, preventing a stale success indicator. The API does not expose a credential-read operation. Operators receive `403`; unauthenticated callers receive `401`.
 
 ## API requirements
 

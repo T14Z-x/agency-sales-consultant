@@ -5,7 +5,7 @@
 - **M1 — Foundation & Bilingual Multimodal Chat:** Implemented & verified locally (prototype).
 - **M2 — Multi-Division Sales Intelligence:** Implemented (services remain `draft` pending approval; live URL audit added; evaluation pending).
 - **M3 — Knowledge, Handoffs & Admin Operations:** Mostly implemented (duplicate routes in `admin_routes.py`, `/admin/prompts`, `/admin/users`, and `proposal_drafts` remain).
-- **M4 — Security, Privacy & Pre-Launch Hardening:** Planned (not started).
+- **M4 — Security, Privacy & Pre-Launch Hardening:** Partial; local privacy, rate/spending controls, and Admin Gemini provider configuration are implemented and verified. Production readiness gates remain open.
 - **M5 — Evaluation & Multilingual Quality Gate:** Planned (not started).
 - **M6 — Production Deployment & Embeddable Widget:** Planned (not started).
 

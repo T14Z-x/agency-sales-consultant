@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
 
+from app.ai_config import AIConfigurationError, resolve_runtime_ai_config
 from app.config import settings
 from app.llm_adapter import (
     CORE_SYSTEM_RULES,
@@ -226,7 +227,11 @@ def run_optional_live_prompt_test(
     db: Session,
     version: PromptVersion,
 ) -> dict[str, Any]:
-    if not settings.llm_api_key:
+    try:
+        runtime_cfg = resolve_runtime_ai_config(db)
+    except AIConfigurationError as error:
+        raise PromptLifecycleError(503, str(error)) from error
+    if not runtime_cfg.api_key:
         raise PromptLifecycleError(
             503,
             "LLM_API_KEY is not configured for live prompt testing.",
@@ -237,7 +242,7 @@ def run_optional_live_prompt_test(
             503,
             "AI responses are currently paused; live prompt test is blocked.",
         )
-    if settings.ai_spending_protection_enabled and not spending.pricing.configured:
+    if spending.spending_protection_enabled and not spending.pricing.configured:
         raise PromptLifecycleError(
             503,
             spending.pricing.reason
@@ -248,6 +253,7 @@ def run_optional_live_prompt_test(
         db=db,
         conversation_id=None,
         visitor_session_id=None,
+        remaining_calls=settings.ai_max_provider_calls_per_message,
     )
     try:
         reply_text = generate_reply(

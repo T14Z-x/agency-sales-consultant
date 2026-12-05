@@ -27,6 +27,7 @@
 | View & edit leads, confirm/correct AI-extracted profile facts, add notes | ✅ | ✅ |
 | View & manage human handoff requests (assign, resolve, add notes) | ✅ | ✅ |
 | Draft / view proposal briefs | ✅ | ✅ |
+| **Manage Gemini API credentials and approved models** | ❌ | ✅ |
 | **Approve commercial quotes / binding scope (`ADR-003`)** | ❌ | ✅ |
 | View Service Catalogue & Knowledge Base | ✅ | ✅ |
 | Create, edit, approve, or archive Services & Knowledge Docs | ❌ | ✅ |
@@ -103,6 +104,11 @@ All schema changes use numbered, idempotent SQL migrations in `backend/migration
 - `GET /api/admin/audit-logs` (`admin` only) — Paginated filterable audit trail.
 - `GET /api/admin/users`, `POST /api/admin/users`, `PATCH /api/admin/users/{id}` (`admin` only).
 
+### AI Provider Configuration
+- `GET /api/admin/ai-config`, `POST /api/admin/ai-config/test-connection`, `POST /api/admin/ai-config/credentials`, `PATCH /api/admin/ai-config/model`, and `GET /api/admin/ai-config/audit-history` (`admin` only).
+- Reuses the Phase 4.1 encrypted credential store and runtime resolver. Candidate API keys must pass a bounded real Gemini connectivity check; a short-lived HMAC token binds activation to the tested key, model, provider, and Admin. No raw key is returned or audited.
+- Connection testing is origin-protected and rate-limited; activation and model changes are transactional and use the approved model allowlist.
+
 ---
 
 ## 6. Frontend Pages (`frontend/app/admin/`)
@@ -121,6 +127,7 @@ All pages share the existing warm light/dark CSS variables from `frontend/app/gl
 | `/admin/handoffs` | Queue of human escalation requests and draft proposals awaiting commercial approval | Handoffs: both · Quote approval: `admin` |
 | `/admin/audit` | Searchable audit log of all admin/operator changes + analytics breakdown | `admin` |
 | `/admin/users` | Create/deactivate operators and admins | `admin` |
+| `/admin/usage` | AI usage/spending dashboard and Gemini provider configuration | Both; provider configuration is Admin-only |
 
 ---
 
@@ -138,6 +145,8 @@ Build one vertical slice at a time so every phase is immediately usable and test
    - Migration `008`, `/api/admin/leads*`, `/admin/leads` & `/admin/leads/[id]` UI.
 5. **Phase E — Handoffs, Commercial Approvals, Analytics & User Management** *(completes Milestone 3)*
    - Migration `009`, `/api/admin/handoffs*`, `/api/admin/proposals*`, `/api/admin/analytics/summary`, `/api/admin/users*`, and remaining UI pages.
+6. **AI Provider Configuration** *(implemented with the existing Phase 4.1 credential foundation)*
+   - Provides Admin-only Gemini key test/activation, approved model selection, secret-safe audit history, and Admin dashboard controls without changing the environment fallback.
 
 ---
 

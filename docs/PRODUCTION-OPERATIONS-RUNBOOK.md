@@ -119,7 +119,8 @@ All backend settings are loaded via Pydantic `BaseSettings` (`backend/app/config
 |---|---|---|---|---|---|
 | `LLM_PROVIDER` | Hosted model provider identifier | Optional | `google` | String (`google`) | — |
 | `LLM_MODEL` | Gemini model name | Optional | `gemini-3.1-flash-lite` | String | Keep configurable per ADR-007. |
-| `LLM_API_KEY` | Google Gemini Developer API key | Required (for AI) | `""` | Secret string | If blank, visitor messages fail with `503`. |
+| `LLM_API_KEY` | Google Gemini Developer API key | Required (for AI, unless DB credential stored) | `""` | Secret string | Environment fallback when no encrypted DB credential is active. If neither DB nor env key is configured, visitor messages fail with `503`. |
+| `AI_CREDENTIALS_ENCRYPTION_KEY` | Dedicated Fernet encryption key for DB-stored AI provider credentials (`ai_provider_credentials`) | Optional (required to store/decrypt DB credentials) | `""` | 32-byte URL-safe base64 Fernet key | **Never reuse `APP_SECRET_KEY`.** Generate via `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. Store only in your production secret manager and back up securely out-of-band. If unset/empty, existing environment-based `LLM_API_KEY` deployments continue operating unchanged (plaintext is never stored). A malformed non-empty key fails configuration/startup validation clearly without exposing the key. |
 | `LLM_BASE_URL` | Optional provider base URL override | Optional | `""` | URL string | Leave blank for standard Google Gemini API. |
 | `LLM_TEMPERATURE` | Generation temperature | Optional | `0.2` | Float | — |
 | `LLM_TIMEOUT_SECONDS` | Per-call LLM HTTP timeout | Optional | `30` | Integer `5`–`120` | Directly affects worst-case turn duration and `MESSAGE_PROCESSING_LEASE_SECONDS` floor. |
@@ -271,7 +272,7 @@ docker logs --tail 100 -f ai-sales-backend
 ### PostgreSQL Target and Migration Runner (`backend/run_migrations.py`)
 
 - **Target version:** PostgreSQL 16.
-- **Migration files:** 17 ordered SQL files in `backend/migrations/` (`001` through `017`), applied in filename order.
+- **Migration files:** 19 ordered SQL files in `backend/migrations/` (`001` through `019`), applied in filename order.
 - **Ledger table:** `schema_migrations (filename TEXT PRIMARY KEY, checksum_sha256 TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`.
 - **Advisory locking:** Acquires PostgreSQL session-level advisory lock `7184920351624839` (`pg_advisory_lock`) before inspecting or applying migrations, preventing concurrent migration races across deploy jobs.
 - **Checksum verification:** Computes SHA-256 of every SQL file and compares against `schema_migrations` for already-applied migrations. Any mismatch aborts with exit code `1` before applying pending migrations. Never edit an already-applied migration file.
@@ -292,9 +293,9 @@ python run_migrations.py --baseline-existing
 ```
 
 > [!WARNING]
-> **Never baseline an unknown or partially migrated schema blindly.** `--baseline-existing` checks `BASELINE_SIGNATURES` (exact tables, columns, and indexes for migrations `001`–`017`) and refuses to baseline if any expected object is missing or if `schema_migrations` already exists. Always run `--baseline-existing --dry-run` first and take a full database backup before any migration operation.
+> **Never baseline an unknown or partially migrated schema blindly.** `--baseline-existing` checks `BASELINE_SIGNATURES` (exact tables, columns, and indexes for migrations `001`–`019`) and refuses to baseline if any expected object is missing or if `schema_migrations` already exists. Always run `--baseline-existing --dry-run` first and take a full database backup before any migration operation.
 
-### Operational Notes on Migrations 014–017
+### Operational Notes on Migrations 014–019
 
 | Migration | Schema / Data Effect | Operational Considerations |
 |---|---|---|
@@ -302,6 +303,18 @@ python run_migrations.py --baseline-existing
 | `015_enforce_single_published_prompt.sql` | Archives duplicate `status='published'` rows per `style_key` (retaining `active_prompt_version_id` or newest) and creates partial unique index `uq_prompt_versions_one_published_per_style`. | Brief write lock on `prompt_versions` (small table). |
 | `016_add_admin_must_change_password.sql` | Adds `must_change_password BOOLEAN NOT NULL DEFAULT FALSE` to `admin_users`. | Metadata-only default in PostgreSQL 16; acquires brief `ACCESS EXCLUSIVE` lock on `admin_users`. |
 | `017_add_message_turn_processing_state.sql` | Adds 4 columns (`reply_to_message_id` with self-FK, `processing_status VARCHAR(16) NOT NULL DEFAULT 'completed'`, `processing_lease_expires_at`, `processing_lease_token`) and creates 2 partial indexes (`uq_messages_reply_to_message_id`, `ix_messages_processing_status_lease`) inside the migration transaction. | **Locking warning:** `ALTER TABLE messages` acquires an `ACCESS EXCLUSIVE` lock, and `CREATE [UNIQUE] INDEX` (non-`CONCURRENTLY`, because it runs inside a transaction) acquires a `SHARE` lock that blocks concurrent `INSERT`/`UPDATE`/`DELETE` on `messages` until index creation completes. Schedule a brief maintenance window when applying `017` to a database with a large `messages` table. |
+| `018_add_ai_config_and_conversation_caps.sql` | Creates the `ai_provider_credentials` table for Fernet-encrypted runtime AI provider API keys (`provider`, `encrypted_api_key`, `key_version`, `last_tested_at`, `last_test_status`, `updated_by`, `updated_at`). | Safe online (creates a new table with no locks on existing traffic tables). Requires `AI_CREDENTIALS_ENCRYPTION_KEY` to encrypt/decrypt stored credentials; existing environment-based `LLM_API_KEY` deployments continue operating unchanged when no DB row exists. |
+| `019_add_ai_usage_conversation_index.sql` | Creates partial composite index `idx_ai_usage_logs_conversation_status` on `ai_usage_logs(conversation_id, status) WHERE conversation_id IS NOT NULL` for efficient per-conversation spending lookups. | Non-`CONCURRENTLY` `CREATE INDEX` inside the migration transaction acquires a `SHARE` lock on `ai_usage_logs` while building the index (brief on typical tables; schedule during low traffic if `ai_usage_logs` is large). Seeds no `app_settings` rows, preserving existing runtime/env defaults. |
+
+### `AI_CREDENTIALS_ENCRYPTION_KEY` Generation, Backup, and Rotation
+
+- **Generate securely (never reuse `APP_SECRET_KEY`):**
+  ```bash
+  python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+  ```
+- **Production storage & backup:** Store `AI_CREDENTIALS_ENCRYPTION_KEY` exclusively in your production secret manager (never in Git, container images, or PostgreSQL). Back it up securely in an encrypted off-site vault alongside your secret-recovery procedure—losing this key renders rows in `ai_provider_credentials` undecryptable (the backend will log `ai_credential_decryption_failed` and fall back to environment `LLM_API_KEY` if set).
+- **Key rotation:** Because `ai_provider_credentials` currently stores single-key Fernet ciphertexts (`key_version='v1'`), rotating `AI_CREDENTIALS_ENCRYPTION_KEY` requires updating the env secret and re-encrypting/re-saving the Gemini API key (with `LLM_API_KEY` set temporarily as a fallback during the cutover so live traffic is uninterrupted).
+- **Behavior when missing:** If `AI_CREDENTIALS_ENCRYPTION_KEY` is unset, saving encrypted DB credentials fails closed (plaintext is never written), while existing environment-based `LLM_API_KEY` operation continues unaffected.
 
 ### Restoration & Rollback Considerations
 

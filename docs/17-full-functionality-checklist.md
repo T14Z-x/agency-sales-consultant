@@ -71,6 +71,7 @@ Status key: `[x]` reported complete, `[~]` implemented but validation remains, `
 - [x] Add secure conversation-session access (`HttpOnly` `visitor_session` cookies, SHA-256 DB hashing, uniform `404` ownership, atomic rotation) (`M4.1`, `test_visitor_auth.py`).
 - [x] Add operator authentication, role authorization and audit logging (`test_admin.py`).
 - [x] Add API rate limits, abuse protection, request/token limits and model-spend controls (`M4.2`, `test_rate_limit_and_usage.py`; PostgreSQL staging concurrency load check & verified Gemini pricing still required before production).
+- [x] Add Admin-only Gemini provider status, encrypted candidate-key activation after a bounded real connection test, approved model selection, secret-safe audit history, origin protection and rate limiting (`backend/tests/test_ai_provider_admin_api.py`, `/admin/usage`; automated suites pass locally, live Gemini acceptance remains outstanding).
 - [ ] Configure production secrets outside source control and keep provider credentials exclusively on the backend.
 - [ ] Enforce HTTPS and configure production origins, cookies and security headers appropriately.
 - [ ] Add operational metrics, correlation IDs, alerting and safe logs that avoid unnecessary transcript or personal-data exposure.

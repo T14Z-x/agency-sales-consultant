@@ -1,7 +1,9 @@
 import ipaddress
+import math
 from pathlib import Path
 from urllib.parse import urlparse
 
+from cryptography.fernet import Fernet
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -74,6 +76,7 @@ class Settings(BaseSettings):
     llm_provider: str = "google"
     llm_model: str = "gemini-3.1-flash-lite"
     llm_api_key: str = ""
+    ai_credentials_encryption_key: str = ""
     llm_base_url: str = ""
     llm_temperature: float = 0.2
     llm_timeout_seconds: int = Field(default=30, ge=5, le=120)
@@ -103,11 +106,15 @@ class Settings(BaseSettings):
     rl_session_auth_window_seconds: int = 600
     rl_admin_login_ip_limit: int = 10
     rl_admin_login_window_seconds: int = 900
+    rl_ai_config_test_limit: int = 10
+    rl_ai_config_test_window_seconds: int = 600
 
     # AI spending & request controls (M4.2)
     ai_spending_protection_enabled: bool = True
     ai_daily_spend_cap_usd: float = 5.0
     ai_monthly_spend_cap_usd: float = 50.0
+    ai_per_conversation_cap_usd: float | None = None
+    ai_warning_threshold_pct: int = 85
     llm_input_cost_per_1m_tokens: float | None = None
     llm_output_cost_per_1m_tokens: float | None = None
     ai_max_calls_per_session_per_day: int = 40
@@ -128,6 +135,88 @@ class Settings(BaseSettings):
     # Observability / structured logging (Phase 3D-1)
     log_level: str = "INFO"
     log_format: str | None = None
+
+    @field_validator("ai_per_conversation_cap_usd", mode="before")
+    @classmethod
+    def _validate_ai_per_conversation_cap_usd(cls, value: object) -> float | None:
+        if value is None:
+            return None
+        if isinstance(value, bool):
+            raise ValueError(
+                "AI_PER_CONVERSATION_CAP_USD must be a finite non-negative number or unset."
+            )
+        if isinstance(value, str):
+            cleaned = value.strip()
+            if not cleaned:
+                return None
+            try:
+                parsed = float(cleaned)
+            except ValueError as error:
+                raise ValueError(
+                    "AI_PER_CONVERSATION_CAP_USD must be a finite non-negative number or unset."
+                ) from error
+        elif isinstance(value, (int, float)):
+            parsed = float(value)
+        else:
+            raise ValueError(
+                "AI_PER_CONVERSATION_CAP_USD must be a finite non-negative number or unset."
+            )
+        if not math.isfinite(parsed) or parsed < 0:
+            raise ValueError(
+                "AI_PER_CONVERSATION_CAP_USD must be a finite non-negative number or unset."
+            )
+        return parsed
+
+    @field_validator("ai_warning_threshold_pct", mode="before")
+    @classmethod
+    def _validate_ai_warning_threshold_pct(cls, value: object) -> int:
+        if isinstance(value, bool):
+            raise ValueError(
+                "AI_WARNING_THRESHOLD_PCT must be an integer between 1 and 100."
+            )
+        if isinstance(value, int):
+            parsed = value
+        elif isinstance(value, str):
+            cleaned = value.strip()
+            if not cleaned:
+                raise ValueError(
+                    "AI_WARNING_THRESHOLD_PCT must be an integer between 1 and 100."
+                )
+            try:
+                parsed = int(cleaned)
+            except ValueError as error:
+                raise ValueError(
+                    "AI_WARNING_THRESHOLD_PCT must be an integer between 1 and 100."
+                ) from error
+        else:
+            raise ValueError(
+                "AI_WARNING_THRESHOLD_PCT must be an integer between 1 and 100."
+            )
+        if parsed < 1 or parsed > 100:
+            raise ValueError(
+                "AI_WARNING_THRESHOLD_PCT must be an integer between 1 and 100."
+            )
+        return parsed
+
+    @field_validator("ai_credentials_encryption_key", mode="before")
+    @classmethod
+    def _validate_ai_credentials_encryption_key(cls, value: object) -> str:
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            raise ValueError(
+                "AI_CREDENTIALS_ENCRYPTION_KEY must be a valid 32-byte URL-safe base64 Fernet key."
+            )
+        cleaned = value.strip()
+        if not cleaned:
+            return ""
+        try:
+            Fernet(cleaned.encode("ascii"))
+        except (ValueError, TypeError, UnicodeEncodeError) as error:
+            raise ValueError(
+                "AI_CREDENTIALS_ENCRYPTION_KEY must be a valid 32-byte URL-safe base64 Fernet key."
+            ) from error
+        return cleaned
 
     @field_validator("storage_backend", mode="before")
     @classmethod
@@ -181,6 +270,7 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
 

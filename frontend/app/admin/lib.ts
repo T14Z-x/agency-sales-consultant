@@ -267,8 +267,11 @@ export type AIUsageBreakdownItem = {
 
 export type AIUsageSettings = {
   paused: boolean;
+  emergency_pause: boolean;
   daily_cap_usd: number;
   monthly_cap_usd: number;
+  per_conversation_cap_usd: number | null;
+  warning_threshold_pct: number;
   pricing_configured: boolean;
   pricing_reason: string | null;
   input_cost_per_1m_tokens: number | null;
@@ -276,12 +279,110 @@ export type AIUsageSettings = {
   spending_protection_enabled: boolean;
 };
 
+export type AIUsageLimitStatus = {
+  used_usd: number;
+  cap_usd: number;
+  used_pct: number;
+  warning_threshold_pct: number;
+  warning_reached: boolean;
+  limit_reached: boolean;
+};
+
+export type AIConversationLimitStatus = {
+  cap_usd: number | null;
+  warning_threshold_pct: number;
+  max_conversation_spend_usd: number;
+  max_used_pct: number;
+  conversations_at_warning: number;
+  conversations_at_limit: number;
+  warning_reached: boolean;
+  limit_reached: boolean;
+};
+
+export type AIUsageLimits = {
+  daily: AIUsageLimitStatus;
+  monthly: AIUsageLimitStatus;
+  per_conversation: AIConversationLimitStatus;
+};
+
 export type AIUsageSummaryResponse = {
   today: AIUsagePeriodStats;
   month: AIUsagePeriodStats;
   breakdown: AIUsageBreakdownItem[];
   settings: AIUsageSettings;
+  limits: AIUsageLimits;
 };
+
+export type AIUsageSettingsUpdatePayload = {
+  paused?: boolean;
+  emergency_pause?: boolean;
+  spending_protection_enabled?: boolean;
+  daily_cap_usd?: number;
+  monthly_cap_usd?: number;
+  per_conversation_cap_usd?: number | null;
+  warning_threshold_pct?: number;
+  input_cost_per_1m_tokens?: number;
+  output_cost_per_1m_tokens?: number;
+};
+
+export type AIUsageAuditChange = {
+  previous: unknown;
+  new: unknown;
+};
+
+export type AIUsageAuditHistoryResponse = AuditLogList;
+
+export type AIConnectionStatus =
+  | 'tested_passed'
+  | 'tested_failed'
+  | 'configured_untested'
+  | 'not_configured';
+
+export type AIProviderConfigResponse = {
+  provider: string;
+  model: string;
+  model_source: 'database' | 'environment';
+  approved_models: string[];
+  api_key_configured: boolean;
+  api_key_source: 'database' | 'environment' | 'none';
+  masked_api_key: string | null;
+  encryption_configured: boolean;
+  connection_status: AIConnectionStatus;
+  credential_updated_at: string | null;
+  credential_last_tested_at: string | null;
+  credential_last_test_status: string | null;
+};
+
+export type AIConnectionTestPayload = {
+  provider?: string;
+  api_key: string;
+  model?: string;
+};
+
+export type AIConnectionTestResponse = {
+  ok: boolean;
+  status: 'passed' | 'failed';
+  category: string;
+  message: string;
+  provider: string;
+  model: string;
+  tested_at: string;
+  verification_token: string | null;
+};
+
+export type AICredentialActivatePayload = {
+  provider?: string;
+  api_key: string;
+  verification_token: string;
+  model?: string;
+};
+
+export type AIModelUpdatePayload = {
+  provider?: string;
+  model: string;
+};
+
+export type AIProviderAuditHistoryResponse = AuditLogList;
 
 export type PrivacyRequestItem = {
   id: string;
@@ -392,14 +493,43 @@ export async function adminFetch<T>(
 
   if (!response.ok) {
     const body = (await response.json().catch(() => ({}))) as {
-      detail?: string | { message?: string; code?: string };
+      detail?:
+        | string
+        | { message?: string; code?: string }
+        | Array<{ loc?: Array<string | number>; msg?: string }>;
     };
-    const message =
-      typeof body.detail === 'string'
-        ? body.detail
-        : body.detail?.message ?? `Request failed (${response.status})`;
+    let message: string;
+    if (typeof body.detail === 'string') {
+      message = body.detail;
+    } else if (Array.isArray(body.detail) && body.detail.length > 0) {
+      const formatted = body.detail
+        .map((item) => {
+          const fieldPath = Array.isArray(item.loc)
+            ? item.loc
+                .filter((part) => part !== 'body' && part !== 'query')
+                .join('.')
+            : '';
+          if (fieldPath && item.msg) {
+            return `${fieldPath}: ${item.msg}`;
+          }
+          return item.msg ?? '';
+        })
+        .filter(Boolean)
+        .join('; ');
+      message = formatted || `Request failed (${response.status})`;
+    } else if (
+      typeof body.detail === 'object' &&
+      body.detail !== null &&
+      !Array.isArray(body.detail)
+    ) {
+      message = body.detail.message ?? `Request failed (${response.status})`;
+    } else {
+      message = `Request failed (${response.status})`;
+    }
     const code =
-      typeof body.detail === 'object' && body.detail !== null
+      typeof body.detail === 'object' &&
+      body.detail !== null &&
+      !Array.isArray(body.detail)
         ? body.detail.code
         : undefined;
     throw new AdminApiError(response.status, message, code);
