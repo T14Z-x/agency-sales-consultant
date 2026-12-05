@@ -316,7 +316,10 @@ def resolve_active_prompt(db: Session) -> tuple[str, dict[str, str]] | None:
         setting_row = db.get(AppSetting, KEY_ACTIVE_PROMPT_VERSION_ID)
         if setting_row is None or not setting_row.value.strip():
             logger.warning(
-                "Active DB prompt pointer is not configured; using file-based fallback."
+                "Active DB prompt pointer is not configured; using file-based fallback.",
+                extra={
+                    "event": "prompt_fallback_unconfigured",
+                },
             )
             return None
         version_id = setting_row.value.strip()
@@ -327,10 +330,16 @@ def resolve_active_prompt(db: Session) -> tuple[str, dict[str, str]] | None:
             or not version.validation_passed
             or not version.test_passed
         ):
+            prompt_status = version.status if version is not None else "missing"
             logger.warning(
                 "Active DB prompt pointer is ineligible (version_id=%s, status=%s); using file-based fallback.",
                 version_id,
-                version.status if version is not None else "missing",
+                prompt_status,
+                extra={
+                    "event": "prompt_fallback_ineligible",
+                    "prompt_version_id": version_id,
+                    "prompt_status": prompt_status,
+                },
             )
             return None
         return (
@@ -345,6 +354,10 @@ def resolve_active_prompt(db: Session) -> tuple[str, dict[str, str]] | None:
         logger.warning(
             "Database error resolving active prompt (%s); using file-based fallback.",
             type(error).__name__,
+            extra={
+                "event": "prompt_fallback_db_error",
+                "error_type": type(error).__name__,
+            },
         )
         return None
 

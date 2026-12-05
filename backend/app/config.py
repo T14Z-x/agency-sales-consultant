@@ -2,8 +2,12 @@ import ipaddress
 from pathlib import Path
 from urllib.parse import urlparse
 
-from pydantic import Field
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+VALID_LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
+VALID_LOG_FORMATS = frozenset({"json", "text"})
+VALID_STORAGE_BACKENDS = frozenset({"local"})
 
 DEFAULT_APP_SECRET_KEY = "replace-me"
 DEFAULT_DATABASE_URL = "postgresql+psycopg://app:app@localhost:5432/ai_sales"
@@ -74,6 +78,7 @@ class Settings(BaseSettings):
     llm_temperature: float = 0.2
     llm_timeout_seconds: int = Field(default=30, ge=5, le=120)
     llm_prompt_style: str = "human"
+    storage_backend: str = "local"
     upload_dir: str = str(Path(__file__).resolve().parents[2] / "uploads")
     max_upload_bytes: int = 5 * 1024 * 1024
     admin_session_ttl_seconds: int = 28800
@@ -119,6 +124,57 @@ class Settings(BaseSettings):
     retention_orphan_upload_hours: int = 24
     retention_expired_session_days: int = 30
     retention_inactive_conversation_days: int = 180
+
+    # Observability / structured logging (Phase 3D-1)
+    log_level: str = "INFO"
+    log_format: str | None = None
+
+    @field_validator("storage_backend", mode="before")
+    @classmethod
+    def _validate_storage_backend(cls, value: object) -> str:
+        if not isinstance(value, str):
+            raise ValueError("STORAGE_BACKEND must be one of: local.")
+        normalized = value.strip().lower()
+        if normalized not in VALID_STORAGE_BACKENDS:
+            raise ValueError(
+                f"Unsupported STORAGE_BACKEND '{normalized}'. Supported backends: local."
+            )
+        return normalized
+
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def _validate_log_level(cls, value: object) -> str:
+        if not isinstance(value, str):
+            raise ValueError(
+                "LOG_LEVEL must be one of: DEBUG, INFO, WARNING, ERROR, CRITICAL."
+            )
+        normalized = value.strip().upper()
+        if normalized not in VALID_LOG_LEVELS:
+            raise ValueError(
+                "LOG_LEVEL must be one of: DEBUG, INFO, WARNING, ERROR, CRITICAL."
+            )
+        return normalized
+
+    @field_validator("log_format", mode="before")
+    @classmethod
+    def _validate_log_format(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("LOG_FORMAT must be one of: json, text.")
+        normalized = value.strip().lower()
+        if not normalized:
+            return None
+        if normalized not in VALID_LOG_FORMATS:
+            raise ValueError("LOG_FORMAT must be one of: json, text.")
+        return normalized
+
+    @model_validator(mode="after")
+    def _resolve_default_log_format(self) -> "Settings":
+        if self.log_format is None:
+            is_prod = (self.app_env or "").strip().lower() == "production"
+            self.log_format = "json" if is_prod else "text"
+        return self
 
     model_config = SettingsConfigDict(
         env_file=Path(__file__).resolve().parents[2] / ".env",
