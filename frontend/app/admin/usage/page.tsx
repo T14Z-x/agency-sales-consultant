@@ -1,6 +1,6 @@
 'use client';
 
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useState } from 'react';
 
 import {
   AlertBanner,
@@ -11,16 +11,17 @@ import {
   PageHeader,
 } from '../../../components/ui';
 import {
+  AIUsageAuditHistoryResponse,
+  AIUsageSettingsUpdatePayload,
   AIUsageSummaryResponse,
   AdminApiError,
   AdminUser,
   adminFetch,
 } from '../lib';
-
-function pctOfCap(used: number, cap: number): number {
-  if (cap <= 0) return 0;
-  return Math.min(100, Math.max(0, Math.round((used / cap) * 100)));
-}
+import { AIProviderConfigSection } from './AIProviderConfigSection';
+import { SpendingAuditHistorySection } from './SpendingAuditHistorySection';
+import { SpendingControlsSection } from './SpendingControlsSection';
+import { UsageKpiSection } from './UsageKpiSection';
 
 export default function AdminUsagePage() {
   const [summary, setSummary] = useState<AIUsageSummaryResponse | null>(null);
@@ -30,18 +31,49 @@ export default function AdminUsagePage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const [auditHistory, setAuditHistory] =
+    useState<AIUsageAuditHistoryResponse | null>(null);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditError, setAuditError] = useState<string | null>(null);
+
   const [dailyCap, setDailyCap] = useState('');
   const [monthlyCap, setMonthlyCap] = useState('');
+  const [perConversationCap, setPerConversationCap] = useState('');
+  const [perConversationUnlimited, setPerConversationUnlimited] =
+    useState(true);
+  const [warningThresholdPct, setWarningThresholdPct] = useState('85');
   const [inputCost, setInputCost] = useState('');
   const [outputCost, setOutputCost] = useState('');
 
-  const [pendingPauseNext, setPendingPauseNext] = useState<boolean | null>(null);
-  const [pendingZeroCapPayload, setPendingZeroCapPayload] = useState<Record<
-    string,
-    number
-  > | null>(null);
+  const [pendingPauseNext, setPendingPauseNext] = useState<boolean | null>(
+    null,
+  );
+  const [pendingProtectionNext, setPendingProtectionNext] = useState<
+    boolean | null
+  >(null);
+  const [pendingZeroCapPayload, setPendingZeroCapPayload] =
+    useState<AIUsageSettingsUpdatePayload | null>(null);
 
-  async function loadAll() {
+  const loadAuditHistory = useCallback(async () => {
+    setAuditLoading(true);
+    setAuditError(null);
+    try {
+      const historyData = await adminFetch<AIUsageAuditHistoryResponse>(
+        '/api/admin/ai-usage/audit-history?limit=15',
+      );
+      setAuditHistory(historyData);
+    } catch (err) {
+      setAuditError(
+        err instanceof AdminApiError
+          ? err.message
+          : 'Failed to load configuration history.',
+      );
+    } finally {
+      setAuditLoading(false);
+    }
+  }, []);
+
+  const loadAll = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
@@ -53,6 +85,16 @@ export default function AdminUsagePage() {
       setMe(userData);
       setDailyCap(String(usageData.settings.daily_cap_usd));
       setMonthlyCap(String(usageData.settings.monthly_cap_usd));
+      if (usageData.settings.per_conversation_cap_usd === null) {
+        setPerConversationUnlimited(true);
+        setPerConversationCap('');
+      } else {
+        setPerConversationUnlimited(false);
+        setPerConversationCap(
+          String(usageData.settings.per_conversation_cap_usd),
+        );
+      }
+      setWarningThresholdPct(String(usageData.settings.warning_threshold_pct));
       setInputCost(
         usageData.settings.input_cost_per_1m_tokens != null
           ? String(usageData.settings.input_cost_per_1m_tokens)
@@ -63,6 +105,10 @@ export default function AdminUsagePage() {
           ? String(usageData.settings.output_cost_per_1m_tokens)
           : '',
       );
+
+      if (userData.role === 'admin') {
+        void loadAuditHistory();
+      }
     } catch (err) {
       setError(
         err instanceof AdminApiError ? err.message : 'Failed to load AI usage.',
@@ -70,11 +116,11 @@ export default function AdminUsagePage() {
     } finally {
       setLoading(false);
     }
-  }
+  }, [loadAuditHistory]);
 
   useEffect(() => {
     void loadAll();
-  }, []);
+  }, [loadAll]);
 
   const isAdmin = me?.role === 'admin';
 
@@ -106,7 +152,35 @@ export default function AdminUsagePage() {
     }
   }
 
-  async function submitSettingsPayload(payload: Record<string, number>) {
+  async function executeToggleProtection(nextEnabled: boolean) {
+    if (!summary || !isAdmin || saving) return;
+    setPendingProtectionNext(null);
+    setSaving(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await adminFetch('/api/admin/ai-usage/settings', {
+        method: 'PATCH',
+        body: JSON.stringify({ spending_protection_enabled: nextEnabled }),
+      });
+      setNotice(
+        nextEnabled
+          ? 'Automatic AI spending protection enabled.'
+          : 'Automatic AI spending protection disabled. Emergency pause remains independent.',
+      );
+      await loadAll();
+    } catch (err) {
+      setError(
+        err instanceof AdminApiError
+          ? err.message
+          : 'Could not update spending protection.',
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function submitSettingsPayload(payload: AIUsageSettingsUpdatePayload) {
     setSaving(true);
     setError(null);
     setNotice(null);
@@ -115,7 +189,7 @@ export default function AdminUsagePage() {
         method: 'PATCH',
         body: JSON.stringify(payload),
       });
-      setNotice('Spending limits and token pricing saved.');
+      setNotice('Spending limits, warning threshold, and token pricing saved.');
       await loadAll();
     } catch (err) {
       setError(
@@ -132,7 +206,8 @@ export default function AdminUsagePage() {
     setError(null);
     setNotice(null);
 
-    const payload: Record<string, number> = {};
+    const payload: AIUsageSettingsUpdatePayload = {};
+
     if (dailyCap.trim() !== '') {
       const value = Number(dailyCap);
       if (!Number.isFinite(value) || value < 0) {
@@ -141,6 +216,7 @@ export default function AdminUsagePage() {
       }
       payload.daily_cap_usd = value;
     }
+
     if (monthlyCap.trim() !== '') {
       const value = Number(monthlyCap);
       if (!Number.isFinite(value) || value < 0) {
@@ -149,6 +225,35 @@ export default function AdminUsagePage() {
       }
       payload.monthly_cap_usd = value;
     }
+
+    if (perConversationUnlimited) {
+      payload.per_conversation_cap_usd = null;
+    } else {
+      if (perConversationCap.trim() === '') {
+        setError(
+          'Enter a per-conversation spend cap in USD, or select Unlimited.',
+        );
+        return;
+      }
+      const value = Number(perConversationCap);
+      if (!Number.isFinite(value) || value < 0) {
+        setError(
+          'Per-conversation spend cap must be a finite non-negative number.',
+        );
+        return;
+      }
+      payload.per_conversation_cap_usd = value;
+    }
+
+    if (warningThresholdPct.trim() !== '') {
+      const value = Number(warningThresholdPct);
+      if (!Number.isInteger(value) || value < 1 || value > 100) {
+        setError('Warning threshold must be an integer from 1 to 100.');
+        return;
+      }
+      payload.warning_threshold_pct = value;
+    }
+
     if (inputCost.trim() !== '') {
       const value = Number(inputCost);
       if (!Number.isFinite(value) || value <= 0) {
@@ -157,6 +262,7 @@ export default function AdminUsagePage() {
       }
       payload.input_cost_per_1m_tokens = value;
     }
+
     if (outputCost.trim() !== '') {
       const value = Number(outputCost);
       if (!Number.isFinite(value) || value <= 0) {
@@ -169,13 +275,15 @@ export default function AdminUsagePage() {
     }
 
     if (Object.keys(payload).length === 0) {
-      setError(
-        'Enter at least one spending cap or token pricing value before saving.',
-      );
+      setError('Enter at least one spending setting value before saving.');
       return;
     }
 
-    if (payload.daily_cap_usd === 0 || payload.monthly_cap_usd === 0) {
+    if (
+      payload.daily_cap_usd === 0 ||
+      payload.monthly_cap_usd === 0 ||
+      payload.per_conversation_cap_usd === 0
+    ) {
       setPendingZeroCapPayload(payload);
       return;
     }
@@ -183,28 +291,29 @@ export default function AdminUsagePage() {
     await submitSettingsPayload(payload);
   }
 
-  const dailyUsedPct = summary
-    ? pctOfCap(
-        summary.today.estimated_cost_usd + summary.today.reserved_cost_usd,
-        summary.settings.daily_cap_usd,
-      )
-    : 0;
-  const monthlyUsedPct = summary
-    ? pctOfCap(
-        summary.month.estimated_cost_usd,
-        summary.settings.monthly_cap_usd,
-      )
-    : 0;
-
   return (
     <div className="admin-container">
       <PageHeader
         actions={
           <div className="admin-actions-row">
             {summary && (
-              <Badge dot tone={summary.settings.paused ? 'danger' : 'success'}>
-                {summary.settings.paused ? 'AI Paused' : 'AI Active'}
-              </Badge>
+              <>
+                <Badge dot tone={summary.settings.paused ? 'danger' : 'success'}>
+                  {summary.settings.paused ? 'AI Paused' : 'AI Active'}
+                </Badge>
+                <Badge
+                  dot
+                  tone={
+                    summary.settings.spending_protection_enabled
+                      ? 'success'
+                      : 'warning'
+                  }
+                >
+                  {summary.settings.spending_protection_enabled
+                    ? 'Protection On'
+                    : 'Protection Off'}
+                </Badge>
+              </>
             )}
             <Button
               disabled={loading || saving}
@@ -226,7 +335,7 @@ export default function AdminUsagePage() {
             )}
           </div>
         }
-        description="Monitor provider requests, tokens, estimated spend, rate-limit events, and emergency pause controls."
+        description="Monitor AI usage, pending reservations, spending limits, emergency pause controls, and configuration history."
         title="AI Usage & Spending Controls"
       />
 
@@ -246,30 +355,108 @@ export default function AdminUsagePage() {
         />
       ) : (
         <>
-          {isAdmin && summary.settings.spending_protection_enabled === false && (
-            <AlertBanner
-              role="status"
-              title="Spending protection is disabled:"
-              tone="warning"
-            >
-              AI spending caps are not enforced while{' '}
-              <code>AI_SPENDING_PROTECTION_ENABLED</code> is disabled in backend
-              configuration.
-            </AlertBanner>
-          )}
-          {!summary.settings.pricing_configured && (
-            <AlertBanner title="Token pricing not configured:" tone="error">
-              {summary.settings.pricing_reason ??
-                'Configure input and output token pricing below.'}{' '}
-              Spending protection fails closed until valid pricing is set.
-            </AlertBanner>
-          )}
           {summary.settings.paused && (
             <AlertBanner title="Emergency AI Pause is ACTIVE:" tone="error">
-              All new provider calls are blocked while existing conversations
-              and handoffs remain available.
+              All new AI provider calls are blocked regardless of spending
+              protection settings. Existing conversations and handoffs remain
+              available.
             </AlertBanner>
           )}
+
+          {!summary.settings.spending_protection_enabled && (
+            <AlertBanner
+              role="status"
+              title="Automatic spending protection is disabled:"
+              tone="warning"
+            >
+              Daily, monthly, and per-conversation USD caps are not enforced
+              while spending protection is disabled. Emergency AI Pause still
+              operates independently.
+            </AlertBanner>
+          )}
+
+          {summary.settings.spending_protection_enabled &&
+            !summary.settings.pricing_configured && (
+              <AlertBanner title="Token pricing not configured:" tone="error">
+                {summary.settings.pricing_reason ??
+                  'Configure input and output token pricing below.'}{' '}
+                Spending protection fails closed until valid pricing is set.
+              </AlertBanner>
+            )}
+
+          {summary.limits.daily.limit_reached && (
+            <AlertBanner title="Daily spending limit reached:" tone="error">
+              Today&apos;s AI spend (${summary.limits.daily.used_usd.toFixed(4)}
+              , including pending reservations) has reached the $
+              {summary.limits.daily.cap_usd.toFixed(2)} daily cap. Visitor
+              messages are still saved while new AI calls are blocked.
+            </AlertBanner>
+          )}
+          {!summary.limits.daily.limit_reached &&
+            summary.limits.daily.warning_reached && (
+              <AlertBanner
+                role="status"
+                title="Daily spending warning:"
+                tone="warning"
+              >
+                Today&apos;s AI spend is at {summary.limits.daily.used_pct}% of
+                the ${summary.limits.daily.cap_usd.toFixed(2)} daily cap
+                (warning threshold: {summary.limits.daily.warning_threshold_pct}
+                %).
+              </AlertBanner>
+            )}
+
+          {summary.limits.monthly.limit_reached && (
+            <AlertBanner title="Monthly spending limit reached:" tone="error">
+              Month-to-date AI spend ($
+              {summary.limits.monthly.used_usd.toFixed(4)}, including pending
+              reservations) has reached the $
+              {summary.limits.monthly.cap_usd.toFixed(2)} monthly cap.
+            </AlertBanner>
+          )}
+          {!summary.limits.monthly.limit_reached &&
+            summary.limits.monthly.warning_reached && (
+              <AlertBanner
+                role="status"
+                title="Monthly spending warning:"
+                tone="warning"
+              >
+                Month-to-date AI spend is at {summary.limits.monthly.used_pct}%
+                of the ${summary.limits.monthly.cap_usd.toFixed(2)} monthly cap
+                (warning threshold:{' '}
+                {summary.limits.monthly.warning_threshold_pct}%).
+              </AlertBanner>
+            )}
+
+          {summary.limits.per_conversation.limit_reached && (
+            <AlertBanner
+              title="Per-conversation limit reached:"
+              tone="error"
+            >
+              {summary.limits.per_conversation.conversations_at_limit} active
+              conversation(s) reached the $
+              {summary.limits.per_conversation.cap_usd?.toFixed(2)}{' '}
+              per-conversation lifetime cap.
+            </AlertBanner>
+          )}
+          {!summary.limits.per_conversation.limit_reached &&
+            summary.limits.per_conversation.warning_reached && (
+              <AlertBanner
+                role="status"
+                title="Per-conversation warning:"
+                tone="warning"
+              >
+                {summary.limits.per_conversation.conversations_at_warning}{' '}
+                active conversation(s) reached the{' '}
+                {summary.limits.per_conversation.warning_threshold_pct}% warning
+                threshold (peak lifetime spend: $
+                {summary.limits.per_conversation.max_conversation_spend_usd.toFixed(
+                  4,
+                )}
+                ).
+              </AlertBanner>
+            )}
+
           {summary.month.unknown_usage_calls > 0 && (
             <AlertBanner role="status" title="Review needed:" tone="warning">
               {summary.month.unknown_usage_calls} completed provider call(s)
@@ -278,77 +465,29 @@ export default function AdminUsagePage() {
             </AlertBanner>
           )}
 
-          <section aria-label="Usage metrics" className="admin-kpi-grid">
-            <div className="admin-card admin-kpi-card">
-              <div className="admin-kpi-top">
-                <span>Today&apos;s Spend</span>
-                <Badge tone={dailyUsedPct >= 85 ? 'warning' : 'neutral'}>
-                  {dailyUsedPct}% of cap
-                </Badge>
-              </div>
-              <div className="admin-kpi-value">
-                ${summary.today.estimated_cost_usd.toFixed(4)}
-              </div>
-              <div className="admin-progress">
-                <div className="admin-progress-bar" style={{ flex: 1 }}>
-                  <i style={{ width: `${dailyUsedPct}%` }} />
-                </div>
-              </div>
-              <div className="admin-kpi-sub">
-                Cap <strong>${summary.settings.daily_cap_usd.toFixed(2)}</strong>{' '}
-                · Pending ${summary.today.reserved_cost_usd.toFixed(4)}
-              </div>
-            </div>
+          <UsageKpiSection summary={summary} />
 
-            <div className="admin-card admin-kpi-card">
-              <div className="admin-kpi-top">
-                <span>Month Spend</span>
-                <Badge tone={monthlyUsedPct >= 85 ? 'warning' : 'neutral'}>
-                  {monthlyUsedPct}% of cap
-                </Badge>
-              </div>
-              <div className="admin-kpi-value">
-                ${summary.month.estimated_cost_usd.toFixed(4)}
-              </div>
-              <div className="admin-progress">
-                <div className="admin-progress-bar" style={{ flex: 1 }}>
-                  <i style={{ width: `${monthlyUsedPct}%` }} />
-                </div>
-              </div>
-              <div className="admin-kpi-sub">
-                Monthly Cap{' '}
-                <strong>${summary.settings.monthly_cap_usd.toFixed(2)}</strong>
-              </div>
-            </div>
-
-            <div className="admin-card admin-kpi-card">
-              <div className="admin-kpi-top">
-                <span>Today&apos;s Requests</span>
-                <Badge tone="neutral">24h</Badge>
-              </div>
-              <div className="admin-kpi-value">{summary.today.requests}</div>
-              <div className="admin-kpi-sub">
-                <strong>{summary.today.completed}</strong> ok ·{' '}
-                {summary.today.failed} failed ·{' '}
-                {summary.today.rate_limit_rejections} rate-limited
-              </div>
-            </div>
-
-            <div className="admin-card admin-kpi-card">
-              <div className="admin-kpi-top">
-                <span>Month Tokens</span>
-                <Badge tone="neutral">MTD</Badge>
-              </div>
-              <div className="admin-kpi-value">
-                {summary.month.total_tokens.toLocaleString()}
-              </div>
-              <div className="admin-kpi-sub">
-                In <strong>{summary.month.input_tokens.toLocaleString()}</strong>{' '}
-                · Out{' '}
-                <strong>{summary.month.output_tokens.toLocaleString()}</strong>
-              </div>
-            </div>
-          </section>
+          <SpendingControlsSection
+            dailyCap={dailyCap}
+            inputCost={inputCost}
+            isAdmin={isAdmin}
+            monthlyCap={monthlyCap}
+            onDailyCapChange={setDailyCap}
+            onInputCostChange={setInputCost}
+            onMonthlyCapChange={setMonthlyCap}
+            onOutputCostChange={setOutputCost}
+            onPerConversationCapChange={setPerConversationCap}
+            onPerConversationUnlimitedChange={setPerConversationUnlimited}
+            onRequestToggleProtection={setPendingProtectionNext}
+            onSubmit={(e) => void saveSettings(e)}
+            onWarningThresholdPctChange={setWarningThresholdPct}
+            outputCost={outputCost}
+            perConversationCap={perConversationCap}
+            perConversationUnlimited={perConversationUnlimited}
+            saving={saving}
+            settings={summary.settings}
+            warningThresholdPct={warningThresholdPct}
+          />
 
           <section className="admin-table-wrap">
             <div className="admin-table-head">
@@ -412,131 +551,16 @@ export default function AdminUsagePage() {
             )}
           </section>
 
-          <section className="admin-card">
-            <div className="admin-card-head">
-              <div>
-                <h2>Spending Thresholds &amp; Provider Token Pricing</h2>
-                <p className="admin-card-sub">
-                  Verify token pricing against your active Google Gemini billing
-                  tier. Values are in USD per 1,000,000 tokens.
-                </p>
-              </div>
-              <Badge
-                dot
-                tone={
-                  summary.settings.pricing_configured ? 'success' : 'danger'
-                }
-              >
-                {summary.settings.pricing_configured
-                  ? 'Pricing Configured'
-                  : 'Pricing Required'}
-              </Badge>
-            </div>
+          {isAdmin && <AIProviderConfigSection />}
 
-            <form
-              className="admin-form-grid"
-              noValidate
-              onSubmit={(e) => void saveSettings(e)}
-            >
-              <div className="admin-field">
-                <label htmlFor="daily-cap-input">Daily Spend Cap (USD)</label>
-                <input
-                  className="admin-input"
-                  disabled={!isAdmin || saving}
-                  id="daily-cap-input"
-                  min="0"
-                  onChange={(e) => setDailyCap(e.target.value)}
-                  step="0.01"
-                  type="number"
-                  value={dailyCap}
-                />
-                <span className="admin-field-hint">
-                  Blocks new AI calls once daily spend + active reservations
-                  reach this cap.
-                </span>
-              </div>
-
-              <div className="admin-field">
-                <label htmlFor="monthly-cap-input">
-                  Monthly Spend Cap (USD)
-                </label>
-                <input
-                  className="admin-input"
-                  disabled={!isAdmin || saving}
-                  id="monthly-cap-input"
-                  min="0"
-                  onChange={(e) => setMonthlyCap(e.target.value)}
-                  step="0.01"
-                  type="number"
-                  value={monthlyCap}
-                />
-                <span className="admin-field-hint">
-                  Calendar-month ceiling across all visitor sessions and
-                  operations.
-                </span>
-              </div>
-
-              <div className="admin-field">
-                <label htmlFor="input-cost-input">
-                  Input Cost / 1M Tokens (USD)
-                </label>
-                <input
-                  className="admin-input"
-                  disabled={!isAdmin || saving}
-                  id="input-cost-input"
-                  min="0.0001"
-                  onChange={(e) => setInputCost(e.target.value)}
-                  placeholder="e.g. 0.10"
-                  step="0.0001"
-                  type="number"
-                  value={inputCost}
-                />
-                <span className="admin-field-hint">
-                  Applied to prompt + context input tokens reported by the
-                  provider.
-                </span>
-              </div>
-
-              <div className="admin-field">
-                <label htmlFor="output-cost-input">
-                  Output Cost / 1M Tokens (USD)
-                </label>
-                <input
-                  className="admin-input"
-                  disabled={!isAdmin || saving}
-                  id="output-cost-input"
-                  min="0.0001"
-                  onChange={(e) => setOutputCost(e.target.value)}
-                  placeholder="e.g. 0.40"
-                  step="0.0001"
-                  type="number"
-                  value={outputCost}
-                />
-                <span className="admin-field-hint">
-                  Applied to generated response tokens and worst-case pre-call
-                  reservations.
-                </span>
-              </div>
-
-              <div className="admin-form-actions">
-                <span className="admin-muted">
-                  {isAdmin
-                    ? 'Changes apply immediately to new provider requests and are recorded in the audit log.'
-                    : 'Read-only view. Only administrators can modify spending caps or token pricing.'}
-                </span>
-                {isAdmin && (
-                  <Button
-                    disabled={saving}
-                    loading={saving}
-                    type="submit"
-                    variant="primary"
-                  >
-                    {saving ? 'Saving…' : 'Save Thresholds & Pricing'}
-                  </Button>
-                )}
-              </div>
-            </form>
-          </section>
+          {isAdmin && (
+            <SpendingAuditHistorySection
+              error={auditError}
+              history={auditHistory}
+              loading={auditLoading}
+              onRefresh={() => void loadAuditHistory()}
+            />
+          )}
         </>
       )}
 
@@ -572,8 +596,41 @@ export default function AdminUsagePage() {
       <ConfirmDialog
         busy={saving}
         cancelLabel="Cancel"
+        confirmLabel={
+          pendingProtectionNext
+            ? 'Enable Spending Protection'
+            : 'Disable Spending Protection'
+        }
+        consequence={
+          pendingProtectionNext
+            ? 'Daily, monthly, and per-conversation USD caps will immediately be enforced on new AI requests.'
+            : 'Daily, monthly, and per-conversation USD caps will no longer block AI provider calls. Emergency AI Pause remains independent.'
+        }
+        description={
+          pendingProtectionNext
+            ? 'Enable automatic AI spending protection?'
+            : 'Disable automatic AI spending protection?'
+        }
+        onCancel={() => setPendingProtectionNext(null)}
+        onConfirm={() => {
+          if (pendingProtectionNext !== null) {
+            void executeToggleProtection(pendingProtectionNext);
+          }
+        }}
+        open={pendingProtectionNext !== null}
+        title={
+          pendingProtectionNext
+            ? 'Enable Spending Protection'
+            : 'Disable Spending Protection'
+        }
+        tone={pendingProtectionNext ? 'primary' : 'danger'}
+      />
+
+      <ConfirmDialog
+        busy={saving}
+        cancelLabel="Cancel"
         confirmLabel="Save $0.00 cap"
-        consequence="A $0.00 spending cap immediately blocks all new AI provider calls until the cap is raised."
+        consequence="A $0.00 spending cap immediately blocks new AI provider calls for that scope until the cap is raised or protection is disabled."
         description="You are saving a $0.00 spending cap. Continue?"
         onCancel={() => setPendingZeroCapPayload(null)}
         onConfirm={() => {

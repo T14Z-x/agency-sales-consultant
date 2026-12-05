@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.admin_auth import allowed_origins_list
 from app.admin_routes import router as admin_router
+from app.ai_credentials_crypto import validate_optional_encryption_key
 from app.config import settings, validate_production_settings
 from app.logging_config import configure_logging
 from app.request_id_middleware import RequestIDMiddleware
@@ -37,6 +38,7 @@ from app.llm_adapter import (
 from app.prompts_manager import resolve_active_prompt
 from app.rate_limit import enforce_rate_limit, get_client_ip
 from app.usage_controls import (
+    AISpendingLimitError,
     AISpendingPausedError,
     AIUsageControlError,
     verify_ai_available,
@@ -283,6 +285,7 @@ def _is_production_env() -> bool:
 async def lifespan(_app: FastAPI):
     configure_logging(settings)
     validate_production_settings(settings)
+    validate_optional_encryption_key(settings.ai_credentials_encryption_key)
     get_storage_backend(settings)
     logger.info(
         "Application startup validated",
@@ -1062,7 +1065,11 @@ def send_message(
             )
 
         try:
-            verify_ai_available(db, visitor_session_id=visitor_session.id)
+            verify_ai_available(
+                db,
+                visitor_session_id=visitor_session.id,
+                conversation_id=conversation_id,
+            )
         except AIConsentWithdrawnError as error:
             _record_processing_step(
                 trace,
@@ -1093,6 +1100,36 @@ def send_message(
                 status_code=503,
                 detail=_trace_error(
                     "Our AI consultant is temporarily paused. Your message was saved, and you can still request a callback from our team.",
+                    trace,
+                ),
+            ) from error
+        except AISpendingLimitError as error:
+            if error.scope == "conversation":
+                _record_processing_step(
+                    trace,
+                    "reply_generated",
+                    "Conversation AI spending limit prevented starting a provider request.",
+                    status="failed",
+                    started_at=step_started,
+                )
+                raise HTTPException(
+                    status_code=503,
+                    detail=_trace_error(
+                        "This conversation has reached its automated consultation limit. Your message was saved, and you can request a callback from our team or start a new inquiry.",
+                        trace,
+                    ),
+                ) from error
+            _record_processing_step(
+                trace,
+                "reply_generated",
+                "AI usage controls prevented starting a provider request.",
+                status="failed",
+                started_at=step_started,
+            )
+            raise HTTPException(
+                status_code=503,
+                detail=_trace_error(
+                    "Our AI consultant is temporarily unavailable. Your message was saved, and you can request a callback from our team or try again later.",
                     trace,
                 ),
             ) from error
@@ -1151,6 +1188,51 @@ def send_message(
                     ),
                     "code": "ai_consent_withdrawn",
                 },
+            ) from error
+        except AISpendingPausedError as error:
+            _record_processing_step(
+                trace,
+                "reply_generated",
+                "AI responses are temporarily paused by an administrator.",
+                status="failed",
+                started_at=step_started,
+            )
+            raise HTTPException(
+                status_code=503,
+                detail=_trace_error(
+                    "Our AI consultant is temporarily paused. Your message was saved, and you can still request a callback from our team.",
+                    trace,
+                ),
+            ) from error
+        except AISpendingLimitError as error:
+            if error.scope == "conversation":
+                _record_processing_step(
+                    trace,
+                    "reply_generated",
+                    "Conversation AI spending limit prevented starting a provider request.",
+                    status="failed",
+                    started_at=step_started,
+                )
+                raise HTTPException(
+                    status_code=503,
+                    detail=_trace_error(
+                        "This conversation has reached its automated consultation limit. Your message was saved, and you can request a callback from our team or start a new inquiry.",
+                        trace,
+                    ),
+                ) from error
+            _record_processing_step(
+                trace,
+                "reply_generated",
+                "AI usage controls prevented starting a provider request.",
+                status="failed",
+                started_at=step_started,
+            )
+            raise HTTPException(
+                status_code=503,
+                detail=_trace_error(
+                    "Our AI consultant is temporarily unavailable. Your message was saved, and you can request a callback from our team or try again later.",
+                    trace,
+                ),
             ) from error
         except AIUsageControlError as error:
             _record_processing_step(
@@ -1306,6 +1388,36 @@ def send_message(
                 status_code=503,
                 detail=_trace_error(
                     "Our AI consultant is temporarily paused. Your message was saved, and you can still request a callback from our team.",
+                    trace,
+                ),
+            ) from error
+        except AISpendingLimitError as error:
+            if error.scope == "conversation":
+                _record_processing_step(
+                    trace,
+                    "reply_generated",
+                    "Conversation AI spending limit blocked the provider request.",
+                    status="failed",
+                    started_at=step_started,
+                )
+                raise HTTPException(
+                    status_code=503,
+                    detail=_trace_error(
+                        "This conversation has reached its automated consultation limit. Your message was saved, and you can request a callback from our team or start a new inquiry.",
+                        trace,
+                    ),
+                ) from error
+            _record_processing_step(
+                trace,
+                "reply_generated",
+                "AI usage controls blocked the provider request.",
+                status="failed",
+                started_at=step_started,
+            )
+            raise HTTPException(
+                status_code=503,
+                detail=_trace_error(
+                    "Our AI consultant is temporarily unavailable. Your message was saved, and you can request a callback from our team or try again later.",
                     trace,
                 ),
             ) from error

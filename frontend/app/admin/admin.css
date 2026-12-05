@@ -1673,3 +1673,109 @@
     transition: none;
   }
 }
+
+/* Phase 4.2 Step 4: Admin Usage Dashboard Helpers ------------------------ */
+
+.admin-progress-bar-marked {
+  position: relative;
+  overflow: visible;
+}
+
+.admin-progress-bar i.warning {
+  background: var(--ad-amber);
+}
+
+.admin-progress-bar i.danger {
+  background: var(--ad-danger);
+}
+
+.admin-progress-threshold {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  background: var(--ad-ink);
+  opacity: 0.45;
+  pointer-events: none;
+  border-radius: 1px;
+}
+
+.admin-protection-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 14px 16px;
+  margin-bottom: 16px;
+  border: 1px solid var(--ad-border);
+  border-radius: var(--radius-md);
+  background: var(--ad-surface-2);
+}
+
+.admin-protection-bar strong {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 0.92rem;
+}
+
+.admin-inline-check {
+  margin-top: 6px;
+  align-self: flex-start;
+}
+
+.admin-readonly-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.admin-table-alert {
+  padding: 0 18px 14px;
+}
+
+.admin-audit-diff-list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.84rem;
+}
+
+.admin-audit-field {
+  font-weight: 600;
+  color: var(--ad-ink);
+}
+
+/* AI Provider Configuration Section -------------------------------------- */
+
+.admin-provider-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.admin-provider-model-action {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.admin-provider-key-box {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.admin-provider-history-head {
+  padding-left: 0;
+  padding-right: 0;
+}
+
+.admin-provider-history-head h3 {
+  margin: 0 0 4px;
+  font-size: 0.96rem;
+}

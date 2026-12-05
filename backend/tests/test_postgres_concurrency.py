@@ -67,6 +67,7 @@ def pg_env(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "ai_spending_protection_enabled", True)
     monkeypatch.setattr(settings, "ai_daily_spend_cap_usd", 5.0)
     monkeypatch.setattr(settings, "ai_monthly_spend_cap_usd", 50.0)
+    monkeypatch.setattr(settings, "ai_per_conversation_cap_usd", None)
     monkeypatch.setattr(
         "app.main.extract_profile_facts",
         lambda *args, **kwargs: ExtractedProfileUpdate(),
@@ -240,6 +241,102 @@ def test_postgres_concurrent_ai_spending_cap_cannot_overspend(pg_env, monkeypatc
         assert total_reserved <= 0.50
 
 
+def test_postgres_concurrent_per_conversation_cap_cannot_overspend(pg_env, monkeypatch):
+    SessionMaker = pg_env
+    monkeypatch.setattr(settings, "ai_daily_spend_cap_usd", 50.0)
+    monkeypatch.setattr(settings, "ai_monthly_spend_cap_usd", 500.0)
+    monkeypatch.setattr(settings, "ai_per_conversation_cap_usd", 0.50)
+    monkeypatch.setattr(settings, "llm_input_cost_per_1m_tokens", 100.0)
+    monkeypatch.setattr(settings, "llm_output_cost_per_1m_tokens", 100.0)
+
+    conv_a = "pg-conv-cap-a"
+    conv_b = "pg-conv-cap-b"
+    with SessionMaker() as seed_db:
+        seed_db.add_all(
+            [
+                Conversation(id=conv_a, title="PG Conversation Cap A"),
+                Conversation(id=conv_b, title="PG Conversation Cap B"),
+            ]
+        )
+        seed_db.commit()
+
+    # Each reservation costs $0.40 against a $0.50 per-conversation cap -> exactly 1 of 4 may succeed.
+    barrier = threading.Barrier(4, timeout=10)
+    outcomes: list[str] = []
+    blocked_scopes: list[str] = []
+    leaked_transactions: list[bool] = []
+    lock = threading.Lock()
+
+    def worker(_: int):
+        barrier.wait()
+        with SessionMaker() as db:
+            try:
+                reserve_ai_budget(
+                    db,
+                    conversation_id=conv_a,
+                    visitor_session_id=None,
+                    operation="generate_reply",
+                    estimated_input_tokens=2000,
+                    max_output_tokens=2000,
+                )
+                with lock:
+                    outcomes.append("ok")
+                    leaked_transactions.append(db.in_transaction())
+            except AISpendingLimitError as error:
+                with lock:
+                    outcomes.append("blocked")
+                    blocked_scopes.append(error.scope)
+                    leaked_transactions.append(db.in_transaction())
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(worker, range(4)))
+
+    assert outcomes.count("ok") == 1
+    assert outcomes.count("blocked") == 3
+    assert blocked_scopes == ["conversation", "conversation", "conversation"]
+    assert leaked_transactions == [False, False, False, False]
+
+    with SessionMaker() as db:
+        rows_a = list(
+            db.scalars(
+                select(AIUsageLog).where(AIUsageLog.conversation_id == conv_a)
+            ).all()
+        )
+        assert len(rows_a) == 1
+        completed_a = sum(
+            float(row.estimated_cost_usd or 0)
+            for row in rows_a
+            if row.status == "completed"
+        )
+        pending_a = sum(
+            float(row.reserved_cost_usd or 0)
+            for row in rows_a
+            if row.status == "pending"
+        )
+        assert completed_a + pending_a <= 0.50
+        assert completed_a + pending_a == pytest.approx(0.40)
+
+        # A reservation for a different conversation must still succeed cleanly.
+        other_usage_id, _ = reserve_ai_budget(
+            db,
+            conversation_id=conv_b,
+            visitor_session_id=None,
+            operation="generate_reply",
+            estimated_input_tokens=2000,
+            max_output_tokens=2000,
+        )
+        assert other_usage_id
+
+        # Confirm the global ai_budget_guard row lock is released and not held by any session.
+        guard = db.execute(
+            select(AppSetting)
+            .where(AppSetting.key == KEY_BUDGET_GUARD)
+            .with_for_update(nowait=True)
+        ).scalar_one()
+        assert guard.key == KEY_BUDGET_GUARD
+        db.rollback()
+
+
 def test_postgres_rate_limit_persists_when_downstream_fails(pg_env, monkeypatch):
     SessionMaker = pg_env
     monkeypatch.setattr(settings, "rate_limit_enabled", True)
@@ -340,7 +437,7 @@ def test_postgres_concurrent_migration_runners_serialize_with_advisory_lock():
         assert errors == []
         assert len(results) == 2
         applied_counts = sorted(len(r.applied) for r in results)
-        assert applied_counts == [0, 17]
+        assert applied_counts == [0, len(rm.BASELINE_SIGNATURES)]
     finally:
         with psycopg.connect(raw_base, autocommit=True) as admin_conn:
             admin_conn.execute(f"DROP SCHEMA IF EXISTS {schema_name} CASCADE")
@@ -415,17 +512,17 @@ def test_postgres_baseline_existing_adopts_complete_and_refuses_partial_schema()
         with pytest.raises(rm.BaselineVerificationError):
             rm.run_migrations(database_url=schema_url, baseline_existing=True)
 
-        # Apply remaining 006..017 manually (complete pre-ledger DB) -> baseline succeeds
+        # Apply remaining migrations manually (complete pre-ledger DB) -> baseline succeeds
         with psycopg.connect(raw_schema, autocommit=True) as conn:
             for path in rm.discover_migrations()[5:]:
                 conn.execute(path.read_text(encoding="utf-8"))
 
         baselined = rm.run_migrations(database_url=schema_url, baseline_existing=True)
-        assert len(baselined.baselined) == 17
+        assert len(baselined.baselined) == len(rm.BASELINE_SIGNATURES)
 
-        # Follow-up dry-run shows 0 pending and 17 already applied
+        # Follow-up dry-run shows 0 pending and all migrations already applied
         dry = rm.run_migrations(database_url=schema_url, dry_run=True)
-        assert len(dry.already_applied) == 17
+        assert len(dry.already_applied) == len(rm.BASELINE_SIGNATURES)
         assert dry.pending == []
         assert dry.mismatches == []
     finally:
@@ -497,3 +594,75 @@ def test_postgres_retention_advisory_lock_contention_and_release(monkeypatch):
     finally:
         engine_a.dispose()
         engine_b.dispose()
+
+
+def test_postgres_concurrent_ai_provider_config_updates_serialize_safely(
+    pg_env, monkeypatch
+):
+    from app.ai_config import (
+        KEY_ACTIVE_AI_MODEL,
+        KEY_PROVIDER_CONFIG_GUARD,
+        acquire_provider_config_lock,
+        resolve_runtime_ai_config,
+        store_encrypted_provider_credential,
+    )
+    from app.ai_credentials_crypto import generate_encryption_key
+
+    SessionMaker = pg_env
+    enc_key = generate_encryption_key()
+    monkeypatch.setattr(settings, "ai_credentials_encryption_key", enc_key)
+    monkeypatch.setattr(settings, "llm_provider", "google")
+    monkeypatch.setattr(settings, "llm_model", "gemini-3.1-flash-lite")
+
+    candidates = [
+        ("AIzaSyConcurrentKeyWorker0001", "gemini-2.5-flash"),
+        ("AIzaSyConcurrentKeyWorker0002", "gemini-2.5-pro"),
+        ("AIzaSyConcurrentKeyWorker0003", "gemini-2.5-flash-lite"),
+        ("AIzaSyConcurrentKeyWorker0004", "gemini-3.1-flash-lite"),
+    ]
+    barrier = threading.Barrier(4, timeout=10)
+    errors: list[Exception] = []
+    lock = threading.Lock()
+
+    def worker(idx: int):
+        api_key, model_name = candidates[idx]
+        barrier.wait()
+        try:
+            with SessionMaker() as db:
+                acquire_provider_config_lock(db)
+                store_encrypted_provider_credential(
+                    db,
+                    provider="google",
+                    plaintext_api_key=api_key,
+                    updated_by=None,
+                    last_tested_at=datetime.now(timezone.utc),
+                    last_test_status="passed",
+                )
+                row = db.get(AppSetting, KEY_ACTIVE_AI_MODEL)
+                if row is None:
+                    db.add(AppSetting(key=KEY_ACTIVE_AI_MODEL, value=model_name))
+                else:
+                    row.value = model_name
+                db.commit()
+        except Exception as exc:  # pragma: no cover - captured for assertion
+            with lock:
+                errors.append(exc)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(worker, range(4)))
+
+    assert errors == []
+
+    with SessionMaker() as db:
+        resolved = resolve_runtime_ai_config(db)
+        assert resolved.api_key_source == "database"
+        assert resolved.model_source == "database"
+        assert (resolved.api_key, resolved.model) in candidates
+
+        guard = db.execute(
+            select(AppSetting)
+            .where(AppSetting.key == KEY_PROVIDER_CONFIG_GUARD)
+            .with_for_update(nowait=True)
+        ).scalar_one()
+        assert guard.key == KEY_PROVIDER_CONFIG_GUARD
+        db.rollback()

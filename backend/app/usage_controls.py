@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import math
+from typing import Literal
 import uuid
 
 from sqlalchemy import func, select, update
@@ -22,10 +23,15 @@ from app.models import AIUsageLog, AppSetting
 
 KEY_BUDGET_GUARD = "ai_budget_guard"
 KEY_SPENDING_PAUSED = "ai_spending_paused"
+KEY_SPENDING_PROTECTION = "ai_spending_protection_enabled"
 KEY_DAILY_CAP = "ai_daily_spend_cap_usd"
 KEY_MONTHLY_CAP = "ai_monthly_spend_cap_usd"
+KEY_PER_CONVERSATION_CAP = "ai_per_conversation_cap_usd"
+KEY_WARNING_THRESHOLD_PCT = "ai_warning_threshold_pct"
 KEY_INPUT_COST = "llm_input_cost_per_1m_tokens"
 KEY_OUTPUT_COST = "llm_output_cost_per_1m_tokens"
+
+SpendingLimitScope = Literal["session_calls", "daily", "monthly", "conversation"]
 
 
 class AIUsageControlError(RuntimeError):
@@ -37,7 +43,11 @@ class AISpendingPausedError(AIUsageControlError):
 
 
 class AISpendingLimitError(AIUsageControlError):
-    """Raised when daily, monthly, or per-session AI limits are reached."""
+    """Raised when daily, monthly, per-conversation, or per-session AI limits are reached."""
+
+    def __init__(self, message: str, *, scope: SpendingLimitScope) -> None:
+        super().__init__(message)
+        self.scope: SpendingLimitScope = scope
 
 
 class AIPricingUnconfiguredError(AIUsageControlError):
@@ -59,9 +69,23 @@ class PricingStatus:
 @dataclass(frozen=True)
 class SpendingSettingsSnapshot:
     paused: bool
+    spending_protection_enabled: bool
     daily_cap_usd: float
     monthly_cap_usd: float
+    per_conversation_cap_usd: float | None
+    warning_threshold_pct: int
     pricing: PricingStatus
+
+
+def _parse_optional_bool(raw: str | None) -> bool | None:
+    if raw is None:
+        return None
+    cleaned = raw.strip().lower()
+    if cleaned == "true":
+        return True
+    if cleaned == "false":
+        return False
+    return None
 
 
 def _parse_optional_float(raw: str | None) -> float | None:
@@ -76,6 +100,39 @@ def _parse_optional_float(raw: str | None) -> float | None:
     return val
 
 
+def _parse_optional_warning_pct(raw: str | None) -> int | None:
+    if raw is None or raw.strip() == "":
+        return None
+    try:
+        val = int(raw.strip())
+    except ValueError:
+        return None
+    if 1 <= val <= 100:
+        return val
+    return None
+
+
+def _default_conversation_cap_from_env() -> float | None:
+    raw = settings.ai_per_conversation_cap_usd
+    if raw is None or isinstance(raw, bool):
+        return None
+    if not isinstance(raw, (int, float)):
+        return None
+    val = float(raw)
+    if not math.isfinite(val) or val < 0:
+        return None
+    return val
+
+
+def _default_warning_threshold_from_env() -> int:
+    raw = settings.ai_warning_threshold_pct
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        return 85
+    if 1 <= raw <= 100:
+        return raw
+    return 85
+
+
 def _load_settings_map(db: Session) -> dict[str, str]:
     rows = db.scalars(select(AppSetting)).all()
     return {row.key: row.value for row in rows}
@@ -85,6 +142,13 @@ def get_spending_settings(db: Session) -> SpendingSettingsSnapshot:
     smap = _load_settings_map(db)
     paused = smap.get(KEY_SPENDING_PAUSED, "false").strip().lower() == "true"
 
+    db_protection = _parse_optional_bool(smap.get(KEY_SPENDING_PROTECTION))
+    spending_protection_enabled = (
+        db_protection
+        if db_protection is not None
+        else bool(settings.ai_spending_protection_enabled)
+    )
+
     daily_cap = _parse_optional_float(smap.get(KEY_DAILY_CAP))
     if daily_cap is None or daily_cap < 0:
         daily_cap = settings.ai_daily_spend_cap_usd
@@ -92,6 +156,22 @@ def get_spending_settings(db: Session) -> SpendingSettingsSnapshot:
     monthly_cap = _parse_optional_float(smap.get(KEY_MONTHLY_CAP))
     if monthly_cap is None or monthly_cap < 0:
         monthly_cap = settings.ai_monthly_spend_cap_usd
+
+    raw_conv_cap = smap.get(KEY_PER_CONVERSATION_CAP)
+    if raw_conv_cap is not None and raw_conv_cap.strip().lower() == "none":
+        per_conversation_cap: float | None = None
+    else:
+        parsed_conv_cap = _parse_optional_float(raw_conv_cap)
+        if parsed_conv_cap is not None and parsed_conv_cap >= 0:
+            per_conversation_cap = parsed_conv_cap
+        else:
+            per_conversation_cap = _default_conversation_cap_from_env()
+
+    warning_threshold_pct = _parse_optional_warning_pct(
+        smap.get(KEY_WARNING_THRESHOLD_PCT)
+    )
+    if warning_threshold_pct is None:
+        warning_threshold_pct = _default_warning_threshold_from_env()
 
     in_cost = _parse_optional_float(smap.get(KEY_INPUT_COST))
     if in_cost is None:
@@ -124,8 +204,11 @@ def get_spending_settings(db: Session) -> SpendingSettingsSnapshot:
 
     return SpendingSettingsSnapshot(
         paused=paused,
+        spending_protection_enabled=spending_protection_enabled,
         daily_cap_usd=daily_cap,
         monthly_cap_usd=monthly_cap,
+        per_conversation_cap_usd=per_conversation_cap,
+        warning_threshold_pct=warning_threshold_pct,
         pricing=pricing,
     )
 
@@ -197,10 +280,27 @@ def _sum_spend_since(db: Session, since: datetime) -> float:
     return float(completed_sum or 0) + float(pending_sum or 0)
 
 
+def _sum_conversation_spend(db: Session, conversation_id: str) -> float:
+    completed_sum = db.scalar(
+        select(func.coalesce(func.sum(AIUsageLog.estimated_cost_usd), 0)).where(
+            AIUsageLog.conversation_id == conversation_id,
+            AIUsageLog.status == "completed",
+        )
+    )
+    pending_sum = db.scalar(
+        select(func.coalesce(func.sum(AIUsageLog.reserved_cost_usd), 0)).where(
+            AIUsageLog.conversation_id == conversation_id,
+            AIUsageLog.status == "pending",
+        )
+    )
+    return float(completed_sum or 0) + float(pending_sum or 0)
+
+
 def verify_ai_available(
     db: Session,
     *,
     visitor_session_id: str | None = None,
+    conversation_id: str | None = None,
 ) -> SpendingSettingsSnapshot:
     """Fail-closed pre-flight check for pause state, valid pricing, and caps.
 
@@ -220,7 +320,7 @@ def verify_ai_available(
             usage_db.rollback()
             raise AISpendingPausedError("AI consultant is temporarily paused.")
 
-        if settings.ai_spending_protection_enabled and not snapshot.pricing.configured:
+        if snapshot.spending_protection_enabled and not snapshot.pricing.configured:
             usage_db.rollback()
             raise AIPricingUnconfiguredError(
                 snapshot.pricing.reason or "AI token pricing is not configured."
@@ -241,17 +341,37 @@ def verify_ai_available(
             )
             if session_calls >= settings.ai_max_calls_per_session_per_day:
                 usage_db.rollback()
-                raise AISpendingLimitError("Daily session AI limit reached.")
+                raise AISpendingLimitError(
+                    "Daily session AI limit reached.",
+                    scope="session_calls",
+                )
 
-        if settings.ai_spending_protection_enabled:
+        if snapshot.spending_protection_enabled:
+            if (
+                conversation_id is not None
+                and snapshot.per_conversation_cap_usd is not None
+            ):
+                conversation_spend = _sum_conversation_spend(usage_db, conversation_id)
+                if conversation_spend >= snapshot.per_conversation_cap_usd:
+                    usage_db.rollback()
+                    raise AISpendingLimitError(
+                        "Conversation AI spending cap reached.",
+                        scope="conversation",
+                    )
             daily_spend = _sum_spend_since(usage_db, day_start)
             monthly_spend = _sum_spend_since(usage_db, month_start)
             if daily_spend >= snapshot.daily_cap_usd:
                 usage_db.rollback()
-                raise AISpendingLimitError("Daily AI spending cap reached.")
+                raise AISpendingLimitError(
+                    "Daily AI spending cap reached.",
+                    scope="daily",
+                )
             if monthly_spend >= snapshot.monthly_cap_usd:
                 usage_db.rollback()
-                raise AISpendingLimitError("Monthly AI spending cap reached.")
+                raise AISpendingLimitError(
+                    "Monthly AI spending cap reached.",
+                    scope="monthly",
+                )
 
         usage_db.commit()
         return snapshot
@@ -265,6 +385,8 @@ def reserve_ai_budget(
     operation: str,
     estimated_input_tokens: int,
     max_output_tokens: int,
+    provider: str | None = None,
+    model: str | None = None,
 ) -> tuple[str, PricingStatus]:
     """Check pause/pricing/caps and insert a pending reservation row atomically."""
     now = datetime.now(timezone.utc)
@@ -279,7 +401,7 @@ def reserve_ai_budget(
             usage_db.rollback()
             raise AISpendingPausedError("AI consultant is temporarily paused.")
 
-        if settings.ai_spending_protection_enabled and not snapshot.pricing.configured:
+        if snapshot.spending_protection_enabled and not snapshot.pricing.configured:
             usage_db.rollback()
             raise AIPricingUnconfiguredError(
                 snapshot.pricing.reason or "AI token pricing is not configured."
@@ -300,22 +422,52 @@ def reserve_ai_budget(
             )
             if session_calls >= settings.ai_max_calls_per_session_per_day:
                 usage_db.rollback()
-                raise AISpendingLimitError("Daily session AI limit reached.")
+                raise AISpendingLimitError(
+                    "Daily session AI limit reached.",
+                    scope="session_calls",
+                )
 
         reserved_cost = (
             compute_cost_usd(estimated_input_tokens, max_output_tokens, snapshot.pricing)
             or 0.0
         )
 
-        if settings.ai_spending_protection_enabled:
+        if snapshot.spending_protection_enabled:
+            if (
+                conversation_id is not None
+                and snapshot.per_conversation_cap_usd is not None
+            ):
+                conversation_spend = _sum_conversation_spend(usage_db, conversation_id)
+                if (
+                    conversation_spend >= snapshot.per_conversation_cap_usd
+                    or conversation_spend + reserved_cost
+                    > snapshot.per_conversation_cap_usd
+                ):
+                    usage_db.rollback()
+                    raise AISpendingLimitError(
+                        "Conversation AI spending cap reached.",
+                        scope="conversation",
+                    )
             daily_spend = _sum_spend_since(usage_db, day_start)
             monthly_spend = _sum_spend_since(usage_db, month_start)
-            if daily_spend + reserved_cost > snapshot.daily_cap_usd:
+            if (
+                daily_spend >= snapshot.daily_cap_usd
+                or daily_spend + reserved_cost > snapshot.daily_cap_usd
+            ):
                 usage_db.rollback()
-                raise AISpendingLimitError("Daily AI spending cap reached.")
-            if monthly_spend + reserved_cost > snapshot.monthly_cap_usd:
+                raise AISpendingLimitError(
+                    "Daily AI spending cap reached.",
+                    scope="daily",
+                )
+            if (
+                monthly_spend >= snapshot.monthly_cap_usd
+                or monthly_spend + reserved_cost > snapshot.monthly_cap_usd
+            ):
                 usage_db.rollback()
-                raise AISpendingLimitError("Monthly AI spending cap reached.")
+                raise AISpendingLimitError(
+                    "Monthly AI spending cap reached.",
+                    scope="monthly",
+                )
 
         lease_seconds = max(settings.ai_reservation_lease_seconds, settings.llm_timeout_seconds + 30)
         usage_id = uuid.uuid4().hex
@@ -325,8 +477,8 @@ def reserve_ai_budget(
                 conversation_id=conversation_id,
                 visitor_session_id=visitor_session_id,
                 operation=operation,
-                provider=settings.llm_provider,
-                model=settings.llm_model,
+                provider=settings.llm_provider if provider is None else provider,
+                model=settings.llm_model if model is None else model,
                 status="pending",
                 reserved_cost_usd=Decimal(f"{reserved_cost:.6f}"),
                 lease_expires_at=now + timedelta(seconds=lease_seconds),

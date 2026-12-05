@@ -48,7 +48,7 @@ class MigrationSignature:
     indexes: tuple[str, ...] = ()
 
 
-# Exact schema signatures derived from backend/migrations/001..017.sql.
+# Exact schema signatures derived from backend/migrations/001..019.sql.
 # Used exclusively by --baseline-existing to prove a pre-ledger database is
 # complete before recording baseline entries.
 BASELINE_SIGNATURES: dict[str, MigrationSignature] = {
@@ -150,6 +150,12 @@ BASELINE_SIGNATURES: dict[str, MigrationSignature] = {
             "uq_messages_reply_to_message_id",
             "ix_messages_processing_status_lease",
         ),
+    ),
+    "018_add_ai_config_and_conversation_caps.sql": MigrationSignature(
+        tables=("ai_provider_credentials",),
+    ),
+    "019_add_ai_usage_conversation_index.sql": MigrationSignature(
+        indexes=("idx_ai_usage_logs_conversation_status",),
     ),
 }
 

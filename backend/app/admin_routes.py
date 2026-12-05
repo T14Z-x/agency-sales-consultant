@@ -1,14 +1,15 @@
 from __future__ import annotations
 
+import math
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel, Field
-from sqlalchemy import func, or_, select, text, update
-from sqlalchemy.exc import IntegrityError
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sqlalchemy import case, func, or_, select, text, update
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
 
 from app.admin_auth import (
@@ -26,6 +27,7 @@ from app.admin_auth import (
 from app.config import settings
 from app.database import get_db
 from app.models import (
+    AIProviderCredential,
     AIUsageLog,
     AdminSession,
     AdminUser,
@@ -43,6 +45,24 @@ from app.models import (
     PromptVersion as PromptVersionRecord,
     RateLimitEvent,
     ServiceCatalog as ServiceCatalogRecord,
+)
+from app.ai_config import (
+    AIConfigurationError,
+    KEY_ACTIVE_AI_MODEL,
+    SUPPORTED_PROVIDERS,
+    acquire_provider_config_lock,
+    create_connection_verification_token,
+    get_public_ai_config_status,
+    is_approved_model,
+    store_encrypted_provider_credential,
+    test_gemini_connection,
+    validate_candidate_api_key,
+    verify_connection_verification_token,
+)
+from app.ai_credentials_crypto import (
+    CredentialCryptoError,
+    CredentialEncryptionConfigError,
+    CredentialEncryptionUnavailableError,
 )
 from app.llm_adapter import CORE_SYSTEM_RULES
 from app.prompts_manager import (
@@ -78,7 +98,11 @@ from app.usage_controls import (
     KEY_INPUT_COST,
     KEY_MONTHLY_CAP,
     KEY_OUTPUT_COST,
+    KEY_PER_CONVERSATION_CAP,
     KEY_SPENDING_PAUSED,
+    KEY_SPENDING_PROTECTION,
+    KEY_WARNING_THRESHOLD_PCT,
+    _acquire_budget_guard_lock,
     get_spending_settings,
 )
 
@@ -738,21 +762,33 @@ def delete_admin_conversation(
 
 @router.get("/audit-logs", response_model=AuditLogListResponse)
 def list_audit_logs(
+    action: str | None = Query(default=None, max_length=64),
+    entity_id: str | None = Query(default=None, max_length=64),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     _: AdminUser = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    total = int(db.scalar(select(func.count(AuditLog.id))) or 0)
-    entries = list(
-        db.scalars(
-            select(AuditLog)
-            .options(selectinload(AuditLog.actor))
-            .order_by(AuditLog.created_at.desc())
-            .limit(limit)
-            .offset(offset)
-        ).all()
+    filters = []
+    if action and action.strip():
+        filters.append(AuditLog.action == action.strip())
+    if entity_id and entity_id.strip():
+        filters.append(AuditLog.entity_id == entity_id.strip())
+
+    count_stmt = select(func.count(AuditLog.id))
+    list_stmt = (
+        select(AuditLog)
+        .options(selectinload(AuditLog.actor))
+        .order_by(AuditLog.created_at.desc())
+        .limit(limit)
+        .offset(offset)
     )
+    for clause in filters:
+        count_stmt = count_stmt.where(clause)
+        list_stmt = list_stmt.where(clause)
+
+    total = int(db.scalar(count_stmt) or 0)
+    entries = list(db.scalars(list_stmt).all())
     return AuditLogListResponse(
         items=[
             AuditLogItem(
@@ -1508,8 +1544,11 @@ class AIUsageBreakdownItem(BaseModel):
 
 class AIUsageSettingsResponse(BaseModel):
     paused: bool
+    emergency_pause: bool
     daily_cap_usd: float
     monthly_cap_usd: float
+    per_conversation_cap_usd: float | None = None
+    warning_threshold_pct: int
     pricing_configured: bool
     pricing_reason: str | None = None
     input_cost_per_1m_tokens: float | None = None
@@ -1517,19 +1556,101 @@ class AIUsageSettingsResponse(BaseModel):
     spending_protection_enabled: bool
 
 
+class AIUsageLimitStatus(BaseModel):
+    used_usd: float
+    cap_usd: float
+    used_pct: float
+    warning_threshold_pct: int
+    warning_reached: bool
+    limit_reached: bool
+
+
+class AIConversationLimitStatus(BaseModel):
+    cap_usd: float | None = None
+    warning_threshold_pct: int
+    max_conversation_spend_usd: float
+    max_used_pct: float
+    conversations_at_warning: int
+    conversations_at_limit: int
+    warning_reached: bool
+    limit_reached: bool
+
+
+class AIUsageLimitsResponse(BaseModel):
+    daily: AIUsageLimitStatus
+    monthly: AIUsageLimitStatus
+    per_conversation: AIConversationLimitStatus
+
+
 class AIUsageSummaryResponse(BaseModel):
     today: AIUsagePeriodStats
     month: AIUsagePeriodStats
     breakdown: list[AIUsageBreakdownItem]
     settings: AIUsageSettingsResponse
+    limits: AIUsageLimitsResponse
 
 
 class AIUsageSettingsUpdateRequest(BaseModel):
     paused: bool | None = None
-    daily_cap_usd: float | None = Field(default=None, ge=0.0)
-    monthly_cap_usd: float | None = Field(default=None, ge=0.0)
-    input_cost_per_1m_tokens: float | None = Field(default=None, gt=0.0)
-    output_cost_per_1m_tokens: float | None = Field(default=None, gt=0.0)
+    emergency_pause: bool | None = None
+    spending_protection_enabled: bool | None = None
+    daily_cap_usd: float | None = Field(default=None, ge=0.0, le=1_000_000.0)
+    monthly_cap_usd: float | None = Field(default=None, ge=0.0, le=10_000_000.0)
+    per_conversation_cap_usd: float | None = Field(default=None, ge=0.0, le=10_000.0)
+    warning_threshold_pct: int | None = Field(default=None, ge=1, le=100)
+    input_cost_per_1m_tokens: float | None = Field(default=None, gt=0.0, le=10_000.0)
+    output_cost_per_1m_tokens: float | None = Field(default=None, gt=0.0, le=10_000.0)
+
+    @field_validator(
+        "daily_cap_usd",
+        "monthly_cap_usd",
+        "per_conversation_cap_usd",
+        "input_cost_per_1m_tokens",
+        "output_cost_per_1m_tokens",
+        mode="before",
+    )
+    @classmethod
+    def _validate_finite_number(cls, value: object) -> float | None:
+        if value is None:
+            return None
+        if isinstance(value, bool):
+            raise ValueError("Value must be a finite number, not a boolean.")
+        if isinstance(value, str):
+            cleaned = value.strip()
+            if not cleaned:
+                raise ValueError("Value must be a finite number.")
+            try:
+                parsed = float(cleaned)
+            except ValueError as error:
+                raise ValueError("Value must be a finite number.") from error
+        elif isinstance(value, (int, float)):
+            parsed = float(value)
+        else:
+            raise ValueError("Value must be a finite number.")
+        if not math.isfinite(parsed):
+            raise ValueError("Value must be finite.")
+        return parsed
+
+    @field_validator("warning_threshold_pct", mode="before")
+    @classmethod
+    def _validate_warning_threshold_pct(cls, value: object) -> int | None:
+        if value is None:
+            return None
+        if isinstance(value, bool) or isinstance(value, float):
+            raise ValueError("Warning threshold must be an integer between 1 and 100.")
+        if isinstance(value, str):
+            cleaned = value.strip()
+            if not cleaned:
+                raise ValueError("Warning threshold must be an integer between 1 and 100.")
+            try:
+                return int(cleaned)
+            except ValueError as error:
+                raise ValueError(
+                    "Warning threshold must be an integer between 1 and 100."
+                ) from error
+        if isinstance(value, int):
+            return value
+        raise ValueError("Warning threshold must be an integer between 1 and 100.")
 
 
 def _compute_period_stats(db: Session, since: datetime) -> AIUsagePeriodStats:
@@ -1576,13 +1697,42 @@ def _serialize_ai_usage_settings(db: Session) -> AIUsageSettingsResponse:
     snap = get_spending_settings(db)
     return AIUsageSettingsResponse(
         paused=snap.paused,
+        emergency_pause=snap.paused,
         daily_cap_usd=snap.daily_cap_usd,
         monthly_cap_usd=snap.monthly_cap_usd,
+        per_conversation_cap_usd=snap.per_conversation_cap_usd,
+        warning_threshold_pct=snap.warning_threshold_pct,
         pricing_configured=snap.pricing.configured,
         pricing_reason=snap.pricing.reason,
         input_cost_per_1m_tokens=snap.pricing.input_cost_per_1m,
         output_cost_per_1m_tokens=snap.pricing.output_cost_per_1m,
-        spending_protection_enabled=settings.ai_spending_protection_enabled,
+        spending_protection_enabled=snap.spending_protection_enabled,
+    )
+
+
+def _build_limit_status(
+    *,
+    used_usd: float,
+    cap_usd: float,
+    warning_threshold_pct: int,
+    protection_enabled: bool,
+) -> AIUsageLimitStatus:
+    rounded_used = round(max(0.0, used_usd), 6)
+    if cap_usd > 0:
+        used_pct = round(min(100.0, max(0.0, (rounded_used / cap_usd) * 100.0)), 2)
+    else:
+        used_pct = 100.0 if (protection_enabled or rounded_used > 0) else 0.0
+    limit_reached = bool(protection_enabled and rounded_used >= cap_usd)
+    warning_reached = bool(
+        protection_enabled and (limit_reached or used_pct >= warning_threshold_pct)
+    )
+    return AIUsageLimitStatus(
+        used_usd=rounded_used,
+        cap_usd=cap_usd,
+        used_pct=used_pct,
+        warning_threshold_pct=warning_threshold_pct,
+        warning_reached=warning_reached,
+        limit_reached=limit_reached,
     )
 
 
@@ -1626,6 +1776,39 @@ def get_ai_usage_summary(
         if r.status == "completed":
             bucket["estimated_cost_usd"] += float(r.estimated_cost_usd or 0)
 
+    conv_spend: dict[str, float] = {}
+    conv_rows = db.execute(
+        select(
+            AIUsageLog.conversation_id,
+            func.coalesce(
+                func.sum(
+                    case(
+                        (AIUsageLog.status == "completed", AIUsageLog.estimated_cost_usd),
+                        else_=0,
+                    )
+                ),
+                0,
+            ),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (AIUsageLog.status == "pending", AIUsageLog.reserved_cost_usd),
+                        else_=0,
+                    )
+                ),
+                0,
+            ),
+        )
+        .where(
+            AIUsageLog.conversation_id.is_not(None),
+            AIUsageLog.status.in_(("completed", "pending")),
+        )
+        .group_by(AIUsageLog.conversation_id)
+    ).all()
+    for cid, completed_sum, pending_sum in conv_rows:
+        if cid:
+            conv_spend[str(cid)] = float(completed_sum or 0) + float(pending_sum or 0)
+
     breakdown = [
         AIUsageBreakdownItem(
             **{**item, "estimated_cost_usd": round(item["estimated_cost_usd"], 6)}
@@ -1636,11 +1819,66 @@ def get_ai_usage_summary(
         )
     ]
 
+    today_stats = _compute_period_stats(db, day_start)
+    month_stats = _compute_period_stats(db, month_start)
+    serialized_settings = _serialize_ai_usage_settings(db)
+
+    daily_limit = _build_limit_status(
+        used_usd=today_stats.estimated_cost_usd + today_stats.reserved_cost_usd,
+        cap_usd=serialized_settings.daily_cap_usd,
+        warning_threshold_pct=serialized_settings.warning_threshold_pct,
+        protection_enabled=serialized_settings.spending_protection_enabled,
+    )
+    monthly_limit = _build_limit_status(
+        used_usd=month_stats.estimated_cost_usd + month_stats.reserved_cost_usd,
+        cap_usd=serialized_settings.monthly_cap_usd,
+        warning_threshold_pct=serialized_settings.warning_threshold_pct,
+        protection_enabled=serialized_settings.spending_protection_enabled,
+    )
+
+    max_conv_spend = round(max(conv_spend.values(), default=0.0), 6)
+    conv_cap = serialized_settings.per_conversation_cap_usd
+    conv_at_warning = 0
+    conv_at_limit = 0
+    max_conv_pct = 0.0
+    if conv_cap is not None and serialized_settings.spending_protection_enabled:
+        if conv_cap > 0:
+            max_conv_pct = round(min(100.0, (max_conv_spend / conv_cap) * 100.0), 2)
+        elif conv_spend:
+            max_conv_pct = 100.0
+        for spend in conv_spend.values():
+            pct = (
+                100.0
+                if conv_cap == 0
+                else min(100.0, (spend / conv_cap) * 100.0)
+            )
+            if spend >= conv_cap:
+                conv_at_limit += 1
+                conv_at_warning += 1
+            elif pct >= serialized_settings.warning_threshold_pct:
+                conv_at_warning += 1
+
+    per_conversation_limit = AIConversationLimitStatus(
+        cap_usd=conv_cap,
+        warning_threshold_pct=serialized_settings.warning_threshold_pct,
+        max_conversation_spend_usd=max_conv_spend,
+        max_used_pct=max_conv_pct,
+        conversations_at_warning=conv_at_warning,
+        conversations_at_limit=conv_at_limit,
+        warning_reached=conv_at_warning > 0,
+        limit_reached=conv_at_limit > 0,
+    )
+
     return AIUsageSummaryResponse(
-        today=_compute_period_stats(db, day_start),
-        month=_compute_period_stats(db, month_start),
+        today=today_stats,
+        month=month_stats,
         breakdown=breakdown,
-        settings=_serialize_ai_usage_settings(db),
+        settings=serialized_settings,
+        limits=AIUsageLimitsResponse(
+            daily=daily_limit,
+            monthly=monthly_limit,
+            per_conversation=per_conversation_limit,
+        ),
     )
 
 
@@ -1675,15 +1913,39 @@ def update_ai_usage_settings(
     current_admin: AdminUser = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    now = datetime.now(timezone.utc)
-    changes: dict[str, Any] = {}
-
-    if payload.paused is not None:
-        val = "true" if payload.paused else "false"
-        _upsert_app_setting(
-            db, key=KEY_SPENDING_PAUSED, value=val, user_id=current_admin.id, now=now
+    if (
+        payload.paused is not None
+        and payload.emergency_pause is not None
+        and payload.paused != payload.emergency_pause
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="Conflicting values for paused and emergency_pause.",
         )
-        changes["paused"] = payload.paused
+
+    now = datetime.now(timezone.utc)
+    _acquire_budget_guard_lock(db)
+    before = _serialize_ai_usage_settings(db)
+
+    next_paused = (
+        payload.paused if payload.paused is not None else payload.emergency_pause
+    )
+    if next_paused is not None:
+        _upsert_app_setting(
+            db,
+            key=KEY_SPENDING_PAUSED,
+            value="true" if next_paused else "false",
+            user_id=current_admin.id,
+            now=now,
+        )
+    if payload.spending_protection_enabled is not None:
+        _upsert_app_setting(
+            db,
+            key=KEY_SPENDING_PROTECTION,
+            value="true" if payload.spending_protection_enabled else "false",
+            user_id=current_admin.id,
+            now=now,
+        )
     if payload.daily_cap_usd is not None:
         _upsert_app_setting(
             db,
@@ -1692,7 +1954,6 @@ def update_ai_usage_settings(
             user_id=current_admin.id,
             now=now,
         )
-        changes["daily_cap_usd"] = payload.daily_cap_usd
     if payload.monthly_cap_usd is not None:
         _upsert_app_setting(
             db,
@@ -1701,7 +1962,26 @@ def update_ai_usage_settings(
             user_id=current_admin.id,
             now=now,
         )
-        changes["monthly_cap_usd"] = payload.monthly_cap_usd
+    if "per_conversation_cap_usd" in payload.model_fields_set:
+        _upsert_app_setting(
+            db,
+            key=KEY_PER_CONVERSATION_CAP,
+            value=(
+                "none"
+                if payload.per_conversation_cap_usd is None
+                else str(payload.per_conversation_cap_usd)
+            ),
+            user_id=current_admin.id,
+            now=now,
+        )
+    if payload.warning_threshold_pct is not None:
+        _upsert_app_setting(
+            db,
+            key=KEY_WARNING_THRESHOLD_PCT,
+            value=str(payload.warning_threshold_pct),
+            user_id=current_admin.id,
+            now=now,
+        )
     if payload.input_cost_per_1m_tokens is not None:
         _upsert_app_setting(
             db,
@@ -1710,7 +1990,6 @@ def update_ai_usage_settings(
             user_id=current_admin.id,
             now=now,
         )
-        changes["input_cost_per_1m_tokens"] = payload.input_cost_per_1m_tokens
     if payload.output_cost_per_1m_tokens is not None:
         _upsert_app_setting(
             db,
@@ -1719,18 +1998,461 @@ def update_ai_usage_settings(
             user_id=current_admin.id,
             now=now,
         )
-        changes["output_cost_per_1m_tokens"] = payload.output_cost_per_1m_tokens
+
+    db.flush()
+    after = _serialize_ai_usage_settings(db)
+
+    tracked_fields = (
+        "paused",
+        "spending_protection_enabled",
+        "daily_cap_usd",
+        "monthly_cap_usd",
+        "per_conversation_cap_usd",
+        "warning_threshold_pct",
+        "input_cost_per_1m_tokens",
+        "output_cost_per_1m_tokens",
+    )
+    changes: dict[str, dict[str, Any]] = {}
+    for field in tracked_fields:
+        prev_val = getattr(before, field)
+        new_val = getattr(after, field)
+        if prev_val != new_val:
+            changes[field] = {"previous": prev_val, "new": new_val}
+
+    if changes:
+        record_audit_event(
+            db,
+            actor_user_id=current_admin.id,
+            action="ai_usage.settings_update",
+            entity_type="app_settings",
+            entity_id="ai_usage",
+            metadata={"changes": changes},
+        )
+    db.commit()
+    return after
+
+
+@router.get("/ai-usage/audit-history", response_model=AuditLogListResponse)
+def get_ai_usage_audit_history(
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    _: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    filters = (
+        AuditLog.action == "ai_usage.settings_update",
+        AuditLog.entity_id == "ai_usage",
+    )
+    total = int(db.scalar(select(func.count(AuditLog.id)).where(*filters)) or 0)
+    entries = list(
+        db.scalars(
+            select(AuditLog)
+            .options(selectinload(AuditLog.actor))
+            .where(*filters)
+            .order_by(AuditLog.created_at.desc())
+            .limit(limit)
+            .offset(offset)
+        ).all()
+    )
+    return AuditLogListResponse(
+        items=[
+            AuditLogItem(
+                id=entry.id,
+                actor_user_id=entry.actor_user_id,
+                actor_email=entry.actor.email if entry.actor else None,
+                actor_name=entry.actor.full_name if entry.actor else None,
+                action=entry.action,
+                entity_type=entry.entity_type,
+                entity_id=entry.entity_id,
+                metadata=entry.metadata_json,
+                created_at=entry.created_at,
+            )
+            for entry in entries
+        ],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
+
+
+class AIProviderConfigResponse(BaseModel):
+    provider: str
+    model: str
+    model_source: Literal["database", "environment"]
+    approved_models: list[str]
+    api_key_configured: bool
+    api_key_source: Literal["database", "environment", "none"]
+    masked_api_key: str | None = None
+    encryption_configured: bool
+    connection_status: Literal[
+        "tested_passed",
+        "tested_failed",
+        "configured_untested",
+        "not_configured",
+    ]
+    credential_updated_at: datetime | None = None
+    credential_last_tested_at: datetime | None = None
+    credential_last_test_status: str | None = None
+
+
+class AIConnectionTestRequest(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    provider: str = "google"
+    api_key: str
+    model: str | None = Field(default=None, max_length=64)
+
+
+class AIConnectionTestResponse(BaseModel):
+    ok: bool
+    status: Literal["passed", "failed"]
+    category: str
+    message: str
+    provider: str
+    model: str
+    tested_at: datetime
+    verification_token: str | None = None
+
+
+class AICredentialActivateRequest(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    provider: str = "google"
+    api_key: str
+    verification_token: str = Field(min_length=16, max_length=128)
+    model: str | None = Field(default=None, max_length=64)
+
+
+def _validate_api_key_or_422(api_key: str) -> str:
+    try:
+        return validate_candidate_api_key(api_key)
+    except ValueError as error:
+        raise HTTPException(
+            status_code=422,
+            detail=[
+                {
+                    "loc": ["body", "api_key"],
+                    "msg": str(error),
+                    "type": "value_error",
+                }
+            ],
+        ) from error
+
+
+class AIModelUpdateRequest(BaseModel):
+    provider: str = "google"
+    model: str = Field(min_length=1, max_length=64)
+
+
+def _serialize_ai_provider_config(db: Session) -> AIProviderConfigResponse:
+    try:
+        status = get_public_ai_config_status(db)
+    except AIConfigurationError as error:
+        raise HTTPException(
+            status_code=503,
+            detail="AI provider configuration is currently invalid or unavailable.",
+        ) from error
+    return AIProviderConfigResponse(
+        provider=status.provider,
+        model=status.model,
+        model_source=status.model_source,
+        approved_models=list(status.approved_models),
+        api_key_configured=status.api_key_configured,
+        api_key_source=status.api_key_source,
+        masked_api_key=status.masked_api_key,
+        encryption_configured=status.encryption_configured,
+        connection_status=status.connection_status,
+        credential_updated_at=status.credential_updated_at,
+        credential_last_tested_at=status.credential_last_tested_at,
+        credential_last_test_status=status.credential_last_test_status,
+    )
+
+
+def _validate_provider_and_model(
+    db: Session,
+    *,
+    provider: str,
+    model: str | None,
+) -> tuple[str, str]:
+    normalized_provider = (provider or "").strip().lower()
+    if normalized_provider not in SUPPORTED_PROVIDERS:
+        raise HTTPException(status_code=422, detail="Unsupported AI provider.")
+    if model is None:
+        resolved = _serialize_ai_provider_config(db).model
+    else:
+        resolved = model.strip()
+    if not is_approved_model(normalized_provider, resolved):
+        raise HTTPException(
+            status_code=422,
+            detail="Selected AI model is not in the approved allowlist.",
+        )
+    return normalized_provider, resolved
+
+
+@router.get("/ai-config", response_model=AIProviderConfigResponse)
+def get_ai_provider_config(
+    _: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    return _serialize_ai_provider_config(db)
+
+
+@router.post("/ai-config/test-connection", response_model=AIConnectionTestResponse)
+def test_ai_provider_connection(
+    payload: AIConnectionTestRequest,
+    _: None = Depends(require_origin_check),
+    current_admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    enforce_rate_limit(
+        db,
+        endpoint="admin_ai_config_test",
+        scope_type="admin_user",
+        scope_id=current_admin.id,
+        limit=settings.rl_ai_config_test_limit,
+        window_seconds=settings.rl_ai_config_test_window_seconds,
+    )
+    cleaned_key = _validate_api_key_or_422(payload.api_key)
+    provider, target_model = _validate_provider_and_model(
+        db,
+        provider=payload.provider,
+        model=payload.model,
+    )
+    try:
+        result = test_gemini_connection(
+            api_key=cleaned_key,
+            model=target_model,
+            provider=provider,
+        )
+    except (AIConfigurationError, ValueError) as error:
+        raise HTTPException(
+            status_code=422,
+            detail="Invalid AI provider or model selection.",
+        ) from error
+
+    verification_token: str | None = None
+    if result.ok:
+        verification_token = create_connection_verification_token(
+            actor_user_id=current_admin.id,
+            provider=provider,
+            model=target_model,
+            api_key=cleaned_key,
+            tested_at=result.tested_at,
+        )
 
     record_audit_event(
         db,
         actor_user_id=current_admin.id,
-        action="ai_usage.settings_update",
-        entity_type="app_settings",
-        entity_id="ai_usage",
-        metadata=changes,
+        action="ai_config.connection_test",
+        entity_type="ai_provider_credentials",
+        entity_id=provider,
+        metadata={
+            "provider": provider,
+            "model": target_model,
+            "status": result.status,
+            "category": result.category,
+        },
     )
     db.commit()
-    return _serialize_ai_usage_settings(db)
+
+    return AIConnectionTestResponse(
+        ok=result.ok,
+        status=result.status,
+        category=result.category,
+        message=result.message,
+        provider=result.provider,
+        model=result.model,
+        tested_at=result.tested_at,
+        verification_token=verification_token,
+    )
+
+
+@router.post("/ai-config/credentials", response_model=AIProviderConfigResponse)
+def activate_ai_provider_credential(
+    payload: AICredentialActivateRequest,
+    _: None = Depends(require_origin_check),
+    current_admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    acquire_provider_config_lock(db)
+    cleaned_key = _validate_api_key_or_422(payload.api_key)
+    provider, target_model = _validate_provider_and_model(
+        db,
+        provider=payload.provider,
+        model=payload.model,
+    )
+    tested_at = verify_connection_verification_token(
+        payload.verification_token,
+        actor_user_id=current_admin.id,
+        provider=provider,
+        model=target_model,
+        api_key=cleaned_key,
+    )
+    if tested_at is None:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Connection test verification is missing, expired, or does not match "
+                "the submitted API key and model. Run Test Connection again before activating."
+            ),
+        )
+
+    now = datetime.now(timezone.utc)
+    before = _serialize_ai_provider_config(db)
+
+    try:
+        store_encrypted_provider_credential(
+            db,
+            provider=provider,
+            plaintext_api_key=cleaned_key,
+            updated_by=current_admin.id,
+            last_tested_at=tested_at,
+            last_test_status="passed",
+        )
+    except CredentialEncryptionUnavailableError as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=503,
+            detail="Credential encryption key is not configured on the backend.",
+        ) from error
+    except (CredentialEncryptionConfigError, CredentialCryptoError, AIConfigurationError) as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=503,
+            detail="Credential encryption configuration is invalid.",
+        ) from error
+
+    if payload.model is not None:
+        _upsert_app_setting(
+            db,
+            key=KEY_ACTIVE_AI_MODEL,
+            value=target_model,
+            user_id=current_admin.id,
+            now=now,
+        )
+
+    db.flush()
+    after = _serialize_ai_provider_config(db)
+
+    record_audit_event(
+        db,
+        actor_user_id=current_admin.id,
+        action="ai_config.credential_activate",
+        entity_type="ai_provider_credentials",
+        entity_id=provider,
+        metadata={
+            "provider": provider,
+            "model": after.model,
+            "previous_source": before.api_key_source,
+            "new_source": after.api_key_source,
+            "masked_key": after.masked_api_key,
+            "previous_model": before.model,
+            "new_model": after.model,
+            "tested_at": tested_at.isoformat(),
+        },
+    )
+    db.commit()
+    return after
+
+
+@router.patch("/ai-config/model", response_model=AIProviderConfigResponse)
+def update_ai_provider_model(
+    payload: AIModelUpdateRequest,
+    _: None = Depends(require_origin_check),
+    current_admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    provider, target_model = _validate_provider_and_model(
+        db,
+        provider=payload.provider,
+        model=payload.model,
+    )
+    now = datetime.now(timezone.utc)
+    acquire_provider_config_lock(db)
+    before = _serialize_ai_provider_config(db)
+
+    _upsert_app_setting(
+        db,
+        key=KEY_ACTIVE_AI_MODEL,
+        value=target_model,
+        user_id=current_admin.id,
+        now=now,
+    )
+    if before.model != target_model:
+        credential = db.get(AIProviderCredential, provider)
+        if credential is not None:
+            credential.last_tested_at = None
+            credential.last_test_status = None
+    db.flush()
+    after = _serialize_ai_provider_config(db)
+
+    if before.model != after.model:
+        record_audit_event(
+            db,
+            actor_user_id=current_admin.id,
+            action="ai_config.model_update",
+            entity_type="app_settings",
+            entity_id="ai_config",
+            metadata={
+                "provider": provider,
+                "changes": {
+                    "model": {
+                        "previous": before.model,
+                        "new": after.model,
+                    }
+                },
+            },
+        )
+    db.commit()
+    return after
+
+
+@router.get("/ai-config/audit-history", response_model=AuditLogListResponse)
+def get_ai_provider_audit_history(
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    _: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    filters = (
+        AuditLog.action.in_(
+            (
+                "ai_config.connection_test",
+                "ai_config.credential_activate",
+                "ai_config.model_update",
+            )
+        ),
+    )
+    total = int(db.scalar(select(func.count(AuditLog.id)).where(*filters)) or 0)
+    entries = list(
+        db.scalars(
+            select(AuditLog)
+            .options(selectinload(AuditLog.actor))
+            .where(*filters)
+            .order_by(AuditLog.created_at.desc())
+            .limit(limit)
+            .offset(offset)
+        ).all()
+    )
+    return AuditLogListResponse(
+        items=[
+            AuditLogItem(
+                id=entry.id,
+                actor_user_id=entry.actor_user_id,
+                actor_email=entry.actor.email if entry.actor else None,
+                actor_name=entry.actor.full_name if entry.actor else None,
+                action=entry.action,
+                entity_type=entry.entity_type,
+                entity_id=entry.entity_id,
+                metadata=entry.metadata_json,
+                created_at=entry.created_at,
+            )
+            for entry in entries
+        ],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
 
 
 class PrivacyRequestItem(BaseModel):

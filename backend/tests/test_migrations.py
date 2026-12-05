@@ -334,9 +334,9 @@ def test_baseline_existing_adopts_complete_schema_and_refuses_second_baseline(mo
         baseline_existing=True,
     )
     assert result.lock_acquired is True
-    assert len(result.baselined) == 17
+    assert len(result.baselined) == len(rm.BASELINE_SIGNATURES)
     assert fake_db.ledger_exists is True
-    assert len(fake_db.ledger) == 17
+    assert len(fake_db.ledger) == len(rm.BASELINE_SIGNATURES)
     assert fake_db.applied_sql == []
 
     # Second --baseline-existing must be refused now that ledger has entries
@@ -381,7 +381,8 @@ def test_cli_main_does_not_leak_database_credentials(monkeypatch, capsys):
 
 def test_all_repository_migrations_have_baseline_signatures_and_are_transaction_safe():
     real_files = rm.discover_migrations(rm.MIGRATIONS_PATH)
-    assert len(real_files) >= 17
+    assert len(real_files) == len(rm.BASELINE_SIGNATURES)
+    assert len(real_files) >= 19
     for path in real_files:
         assert path.name in rm.BASELINE_SIGNATURES, f"Missing BASELINE_SIGNATURES for {path.name}"
         sql = "\n".join(
@@ -392,3 +393,89 @@ def test_all_repository_migrations_have_baseline_signatures_and_are_transaction_
         assert not re.search(r"\bCONCURRENTLY\b", sql, re.I)
         assert not re.search(r"\bVACUUM\b", sql, re.I)
         assert not re.search(r"^\s*(BEGIN|COMMIT|ROLLBACK)\b", sql, re.I | re.M)
+
+
+def test_migration_019_applies_creates_partial_index_and_verifies_baseline(monkeypatch):
+    from sqlalchemy import create_engine, inspect, text
+    from app.database import Base
+    import app.models  # noqa: F401
+
+    mig_019 = rm.MIGRATIONS_PATH / "019_add_ai_usage_conversation_index.sql"
+    assert mig_019.is_file()
+    sig_019 = rm.BASELINE_SIGNATURES["019_add_ai_usage_conversation_index.sql"]
+    assert sig_019.indexes == ("idx_ai_usage_logs_conversation_status",)
+    assert sig_019.tables == ()
+    assert sig_019.columns == ()
+
+    # 1. Verify runner applies 019 onto an existing 001..018 ledgered DB cleanly
+    fake_db = _FakeDatabase()
+    fake_db.ledger_exists = True
+    for path in rm.discover_migrations(rm.MIGRATIONS_PATH):
+        if path.name != "019_add_ai_usage_conversation_index.sql":
+            fake_db.ledger[path.name] = rm.compute_checksum(
+                path.read_text(encoding="utf-8")
+            )
+    _patch_psycopg(monkeypatch, fake_db)
+
+    res = rm.run_migrations(
+        database_url="postgresql+psycopg://u:p@db.internal:5432/app",
+    )
+    assert res.applied == ["019_add_ai_usage_conversation_index.sql"]
+    assert "019_add_ai_usage_conversation_index.sql" in fake_db.ledger
+    assert len(fake_db.applied_sql) == 1
+    assert "idx_ai_usage_logs_conversation_status" in fake_db.applied_sql[0]
+
+    # 2. Verify --baseline-existing rejects a DB missing migration 019's index
+    incomplete_db = _FakeDatabase()
+    incomplete_db.populate_complete_schema()
+    incomplete_db.indexes.remove("idx_ai_usage_logs_conversation_status")
+    _patch_psycopg(monkeypatch, incomplete_db)
+
+    with pytest.raises(
+        rm.BaselineVerificationError,
+        match="idx_ai_usage_logs_conversation_status",
+    ):
+        rm.run_migrations(
+            database_url="postgresql+psycopg://u:p@db.internal:5432/app",
+            baseline_existing=True,
+        )
+
+    # 3. Verify SQL DDL execution and ORM metadata index creation on real SQLite engine
+    sql_engine = create_engine("sqlite://")
+    try:
+        with sql_engine.begin() as conn:
+            conn.execute(
+                text(
+                    "CREATE TABLE ai_usage_logs ("
+                    "id VARCHAR(64) PRIMARY KEY, "
+                    "conversation_id VARCHAR(64), "
+                    "status VARCHAR(24) NOT NULL"
+                    ")"
+                )
+            )
+            conn.execute(text(mig_019.read_text(encoding="utf-8")))
+
+        sql_indexes = {
+            idx["name"]: idx for idx in inspect(sql_engine).get_indexes("ai_usage_logs")
+        }
+        assert "idx_ai_usage_logs_conversation_status" in sql_indexes
+        assert sql_indexes["idx_ai_usage_logs_conversation_status"]["column_names"] == [
+            "conversation_id",
+            "status",
+        ]
+    finally:
+        sql_engine.dispose()
+
+    orm_engine = create_engine("sqlite://")
+    try:
+        Base.metadata.create_all(bind=orm_engine)
+        orm_indexes = {
+            idx["name"]: idx for idx in inspect(orm_engine).get_indexes("ai_usage_logs")
+        }
+        assert "idx_ai_usage_logs_conversation_status" in orm_indexes
+        assert orm_indexes["idx_ai_usage_logs_conversation_status"]["column_names"] == [
+            "conversation_id",
+            "status",
+        ]
+    finally:
+        orm_engine.dispose()

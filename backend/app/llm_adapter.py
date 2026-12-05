@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.ai_config import AIConfigurationError, RuntimeAIConfig, resolve_runtime_ai_config
 from app.config import settings
 from app.retention import AIConsentWithdrawnError, is_ai_processing_consent_withdrawn
 from app.sales_intelligence import ExtractedProfileUpdate
@@ -381,7 +382,11 @@ def _run_tracked_interaction(
     temperature: float,
     response_schema: dict[str, Any],
     usage_tracker: ProviderUsageTracker | None,
+    model: str | None = None,
+    provider: str | None = None,
 ) -> Any:
+    active_model = settings.llm_model if model is None else model
+    active_provider = settings.llm_provider if provider is None else provider
     usage_id: str | None = None
     pricing = None
     if usage_tracker is not None:
@@ -404,6 +409,8 @@ def _run_tracked_interaction(
                 operation=operation,
                 estimated_input_tokens=est_in,
                 max_output_tokens=max_output_tokens,
+                provider=active_provider,
+                model=active_model,
             )
         except SQLAlchemyError as error:
             raise AIUsageControlError("Usage tracking database unavailable.") from error
@@ -411,7 +418,7 @@ def _run_tracked_interaction(
     started = perf_counter()
     try:
         interaction = client.interactions.create(
-            model=settings.llm_model,
+            model=active_model,
             input=interaction_input,
             system_instruction=system_instruction,
             store=False,
@@ -484,6 +491,19 @@ def assemble_system_instruction(
     return "\n\n".join(part for part in sections if part) + "\n"
 
 
+def _resolve_execution_config(
+    usage_tracker: ProviderUsageTracker | None,
+    db: Session | None = None,
+) -> RuntimeAIConfig:
+    active_db = db if db is not None else (
+        usage_tracker.db if usage_tracker is not None else None
+    )
+    try:
+        return resolve_runtime_ai_config(active_db, cfg=settings)
+    except AIConfigurationError as error:
+        raise ModelConfigurationError(str(error)) from error
+
+
 def _generate_validated_output(
     messages: Sequence[tuple[str, str]],
     preferred_language: Literal["auto", "en", "bn"],
@@ -492,12 +512,10 @@ def _generate_validated_output(
     usage_tracker: ProviderUsageTracker | None = None,
     prompt_override: tuple[str, dict[str, str]] | None = None,
     on_attempt_start: Callable[[], None] | None = None,
+    db: Session | None = None,
 ) -> ReplyOutput:
-    if settings.llm_provider != "google":
-        raise ModelConfigurationError(
-            f"Unsupported LLM_PROVIDER: {settings.llm_provider}"
-        )
-    if not settings.llm_api_key:
+    runtime_cfg = _resolve_execution_config(usage_tracker, db=db)
+    if not runtime_cfg.api_key:
         raise ModelConfigurationError(
             "LLM_API_KEY is not configured for the Google Gemini provider."
         )
@@ -528,7 +546,7 @@ def _generate_validated_output(
 
     try:
         with genai.Client(
-            api_key=settings.llm_api_key,
+            api_key=runtime_cfg.api_key,
             http_options=types.HttpOptions(
                 timeout=settings.llm_timeout_seconds * 1000,
                 retry_options=types.HttpRetryOptions(
@@ -550,6 +568,8 @@ def _generate_validated_output(
                 interaction = _run_tracked_interaction(
                     client,
                     operation=operation,
+                    model=runtime_cfg.model,
+                    provider=runtime_cfg.provider,
                     max_output_tokens=max_output_tokens,
                     system_instruction=(
                         base_instruction
@@ -590,6 +610,7 @@ def generate_reply(
     usage_tracker: ProviderUsageTracker | None = None,
     prompt_override: tuple[str, dict[str, str]] | None = None,
     on_attempt_start: Callable[[], None] | None = None,
+    db: Session | None = None,
 ) -> str:
     output = _generate_validated_output(
         messages,
@@ -599,6 +620,7 @@ def generate_reply(
         usage_tracker=usage_tracker,
         prompt_override=prompt_override,
         on_attempt_start=on_attempt_start,
+        db=db,
     )
     return output.content
 
@@ -611,6 +633,7 @@ def generate_reply_with_image(
     usage_tracker: ProviderUsageTracker | None = None,
     prompt_override: tuple[str, dict[str, str]] | None = None,
     on_attempt_start: Callable[[], None] | None = None,
+    db: Session | None = None,
 ) -> tuple[str, str]:
     output = _generate_validated_output(
         messages,
@@ -620,6 +643,7 @@ def generate_reply_with_image(
         usage_tracker=usage_tracker,
         prompt_override=prompt_override,
         on_attempt_start=on_attempt_start,
+        db=db,
     )
     assert isinstance(output, VisionReplyOutput)
     return output.content, output.visual_summary
@@ -640,8 +664,10 @@ def extract_profile_facts(
     messages: Sequence[tuple[str, str]],
     image_summary: str | None = None,
     usage_tracker: ProviderUsageTracker | None = None,
+    db: Session | None = None,
 ) -> ExtractedProfileUpdate:
-    if settings.llm_provider != "google" or not settings.llm_api_key:
+    runtime_cfg = _resolve_execution_config(usage_tracker, db=db)
+    if not runtime_cfg.api_key:
         raise ModelConfigurationError("LLM provider is not configured for extraction.")
 
     transcript_text = _format_transcript(messages)
@@ -650,7 +676,7 @@ def extract_profile_facts(
 
     try:
         with genai.Client(
-            api_key=settings.llm_api_key,
+            api_key=runtime_cfg.api_key,
             http_options=types.HttpOptions(
                 timeout=min(settings.llm_timeout_seconds, EXTRACT_MAX_TIMEOUT_SECONDS) * 1000,
                 retry_options=types.HttpRetryOptions(
@@ -664,6 +690,8 @@ def extract_profile_facts(
             interaction = _run_tracked_interaction(
                 client,
                 operation="extract_facts",
+                model=runtime_cfg.model,
+                provider=runtime_cfg.provider,
                 max_output_tokens=settings.ai_max_output_tokens_extract,
                 system_instruction=EXTRACTION_SYSTEM_INSTRUCTION,
                 interaction_input=transcript_text,
